@@ -1,0 +1,152 @@
+name: Build HomeClip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Android project on GitHub runner
+        run: flutter create --platforms=android --org com.homeclip --project-name homeclip generated
+
+      - name: Copy HomeClip source
+        run: |
+          rm -rf generated/lib
+          cp -R lib generated/lib
+          cp pubspec.yaml generated/pubspec.yaml
+          cp analysis_options.yaml generated/analysis_options.yaml
+
+      - name: Patch Android networking permissions
+        run: python3 tool/patch_platforms.py generated
+
+      - name: Install dependencies
+        working-directory: generated
+        run: flutter pub get
+
+      - name: Build Android APK
+        working-directory: generated
+        run: flutter build apk --release
+
+      - name: Prepare Android artifact
+        run: cp generated/build/app/outputs/flutter-apk/app-release.apk HomeClip-Android.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-Android
+          path: HomeClip-Android.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows 11
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Windows project on GitHub runner
+        run: flutter create --platforms=windows --org com.homeclip --project-name homeclip generated
+
+      - name: Copy HomeClip source
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force "generated\lib"
+          Copy-Item -Recurse -Force "lib" "generated\lib"
+          Copy-Item -Force "pubspec.yaml" "generated\pubspec.yaml"
+          Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
+
+      - name: Install dependencies
+        working-directory: generated
+        run: flutter pub get
+
+      - name: Build Windows release
+        working-directory: generated
+        run: flutter build windows --release
+
+      - name: Package Windows build
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path "generated\build\windows\x64\runner\Release\*" `
+            -DestinationPath "HomeClip-Windows-x64.zip" `
+            -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-Windows
+          path: HomeClip-Windows-x64.zip
+          if-no-files-found: error
+
+  ios:
+    name: iOS unsigned IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create iOS project on GitHub runner
+        run: flutter create --platforms=ios --org com.homeclip --project-name homeclip generated
+
+      - name: Copy HomeClip source
+        run: |
+          rm -rf generated/lib
+          cp -R lib generated/lib
+          cp pubspec.yaml generated/pubspec.yaml
+          cp analysis_options.yaml generated/analysis_options.yaml
+
+      - name: Patch iOS local-network settings
+        run: python3 tool/patch_platforms.py generated
+
+      - name: Install dependencies
+        working-directory: generated
+        run: flutter pub get
+
+      - name: Build iOS without codesigning
+        working-directory: generated
+        run: flutter build ios --release --no-codesign
+
+      - name: Create unsigned IPA
+        shell: bash
+        run: |
+          rm -rf unsigned_ipa
+          mkdir -p unsigned_ipa/Payload
+          cp -R generated/build/ios/iphoneos/Runner.app unsigned_ipa/Payload/HomeClip.app
+          cd unsigned_ipa
+          /usr/bin/zip -qry ../HomeClip-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-iOS-unsigned
+          path: HomeClip-iOS-unsigned.ipa
+          if-no-files-found: error
