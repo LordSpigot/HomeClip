@@ -1,0 +1,30 @@
+name: homeclip
+description: Private peer-to-peer home network clipboard for text, images, videos and files.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  bonsoir: ^7.1.5
+  crypto: ^3.0.7
+  cryptography: ^2.9.0
+  cross_file: ^0.4.0
+  file_picker: ^13.1.0
+  mime: ^2.1.0
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  share_plus: ^13.3.1
+  shared_preferences: ^2.5.5
+  uuid: ^4.6.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
