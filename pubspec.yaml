@@ -12,12 +12,12 @@ dependencies:
   bonsoir: ^7.1.5
   crypto: ^3.0.7
   cryptography: ^2.9.0
-  cross_file: ^0.4.0
-  file_picker: ^13.1.0
+  cross_file: 0.3.5+5
+  file_picker: 11.0.3
   mime: ^2.1.0
   path: ^1.9.1
   path_provider: ^2.1.6
-  share_plus: ^13.3.1
+  share_plus: 13.3.0
   shared_preferences: ^2.5.5
   uuid: ^4.6.0
 
