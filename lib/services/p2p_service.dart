@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bonsoir/bonsoir.dart';
-
 import '../models/clip_item.dart';
 import '../models/peer.dart';
 import 'frame_io.dart';
@@ -18,10 +16,10 @@ class P2PService {
     required this.onChanged,
   }) : codec = SecureCodec(settings.networkKey);
 
-  static const serviceType = '_homeclip._tcp';
-  static const protocolVersion = '1';
-  static const chunkSize = 192 * 1024;
+  static const protocolVersion = '2';
+  static const discoveryPort = 45872;
   static const fixedPort = 45873;
+  static const chunkSize = 192 * 1024;
 
   final AppSettings settings;
   final StorageService storage;
@@ -29,73 +27,63 @@ class P2PService {
   final SecureCodec codec;
 
   ServerSocket? _server;
-  BonsoirBroadcast? _broadcast;
-  BonsoirDiscovery? _discovery;
-  StreamSubscription<BonsoirDiscoveryEvent>? _discoverySub;
-  Timer? _syncTimer;
-  bool _syncing = false;
-  bool _scanning = false;
+  StreamSubscription<Socket>? _serverSub;
+  RawDatagramSocket? _udp;
+  StreamSubscription<RawSocketEvent>? _udpSub;
+  Timer? _maintenanceTimer;
+  Future<void>? _startFuture;
 
-  int discoveredServices = 0;
-  int resolvedServices = 0;
-  int ignoredServices = 0;
-  int lastScanHosts = 0;
-  int lastScanPeers = 0;
-  String? discoveryError;
+  bool _started = false;
+  bool _syncing = false;
+  bool _discovering = false;
 
   final Set<String> _manualTargets = {};
   final Set<String> _connecting = {};
   final Map<String, int> _failedConnections = {};
   final Map<String, PeerEndpoint> _peers = {};
+  final Map<String, DateTime> _lastDiscoveryAttempt = {};
+
+  int udpPacketsSent = 0;
+  int udpPacketsReceived = 0;
+  int discoveryAccepted = 0;
+  int discoveryIgnored = 0;
+  int handshakeSucceeded = 0;
+  int handshakeFailed = 0;
+  String? discoveryError;
 
   List<String> localAddresses = [];
-  String status = 'Startet …';
+  String status = 'Noch nicht gestartet';
 
   int get localPort => _server?.port ?? 0;
+  bool get scanning => _discovering;
+  bool get started => _started;
   List<PeerEndpoint> get peers => _peers.values.toList(growable: false);
-  bool get scanning => _scanning;
 
   String get diagnosticSummary {
-    final bonjour =
-        'Bonjour: gefunden $discoveredServices, aufgelöst $resolvedServices, ignoriert $ignoredServices';
-    final scan = 'LAN-Scan: $lastScanHosts Hosts geprüft, $lastScanPeers HomeClip-Gerät(e) erreicht';
-    final error = discoveryError == null ? '' : ' · $discoveryError';
-    return '$bonjour · $scan$error';
+    final udpState = _udp == null ? 'UDP nicht verfügbar' : 'UDP $discoveryPort aktiv';
+    final error = discoveryError == null ? '' : ' · Hinweis: $discoveryError';
+    return '$udpState · Pakete gesendet $udpPacketsSent / empfangen '
+        '$udpPacketsReceived · gültig $discoveryAccepted / ignoriert '
+        '$discoveryIgnored · Handshakes $handshakeSucceeded erfolgreich / '
+        '$handshakeFailed fehlgeschlagen$error';
   }
 
   void seedManualTargets(Iterable<String> targets) {
-    _manualTargets.addAll(targets);
+    _manualTargets.addAll(targets.where((value) => value.trim().isNotEmpty));
   }
 
-  Future<void> _loadLocalAddresses() async {
-    try {
-      final interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-        includeLinkLocal: false,
-      ).timeout(const Duration(seconds: 2));
-      localAddresses = interfaces
-          .expand((network) => network.addresses.map((ip) => ip.address))
-          .where(_isPrivateIPv4)
-          .toSet()
-          .toList();
-    } catch (_) {
-      localAddresses = [];
-    }
-    onChanged();
+  Future<void> start() {
+    if (_started) return Future<void>.value();
+    final running = _startFuture;
+    if (running != null) return running;
+
+    final future = _startInternal();
+    _startFuture = future;
+    return future;
   }
 
-  static bool _isPrivateIPv4(String address) {
-    final ip = InternetAddress.tryParse(address);
-    if (ip == null || ip.type != InternetAddressType.IPv4) return false;
-    final a = ip.rawAddress;
-    return a[0] == 10 ||
-        (a[0] == 192 && a[1] == 168) ||
-        (a[0] == 172 && a[1] >= 16 && a[1] <= 31);
-  }
-
-  Future<void> start() async {
-    status = 'Öffne HomeClip-Port $fixedPort …';
+  Future<void> _startInternal() async {
+    status = 'Starte HomeClip-Netzwerk …';
     onChanged();
 
     try {
@@ -103,177 +91,295 @@ class P2PService {
         InternetAddress.anyIPv4,
         fixedPort,
         shared: false,
-      ).timeout(const Duration(seconds: 3));
-    } on SocketException catch (e) {
-      throw StateError(
-        'TCP-Port $fixedPort ist nicht verfügbar: ${e.message}. '
-        'Bitte andere HomeClip-Instanzen schließen und erneut starten.',
-      );
-    }
-
-    _server!.listen(_handleSocket);
-    await _loadLocalAddresses();
-
-    final service = BonsoirService(
-      name: settings.deviceName,
-      type: serviceType,
-      port: fixedPort,
-      attributes: {
-        'v': protocolVersion,
-        'room': settings.roomHash,
-        'device': settings.deviceId,
-      },
-    );
-
-    // Bonjour remains the fast path, but HomeClip no longer depends on it.
-    // Every Bonjour operation is time-bounded so a broken Windows mDNS stack
-    // cannot freeze the diagnostics UI.
-    try {
-      status = 'Veröffentliche Gerät über Bonjour …';
-      onChanged();
-      _broadcast = BonsoirBroadcast(service: service);
-      await _broadcast!.initialize().timeout(const Duration(seconds: 3));
-      await _broadcast!.start().timeout(const Duration(seconds: 3));
-    } catch (e) {
-      discoveryError = 'Bonjour-Ankündigung eingeschränkt: $e';
-    }
-
-    try {
-      status = 'Suche Geräte im lokalen Netzwerk …';
-      onChanged();
-      _discovery = BonsoirDiscovery(type: serviceType);
-      await _discovery!.initialize().timeout(const Duration(seconds: 3));
-      _discoverySub = _discovery!.eventStream?.listen(
-        (event) => unawaited(_onDiscoveryEvent(event)),
+      ).timeout(const Duration(seconds: 4));
+      _serverSub = _server!.listen(
+        (socket) => unawaited(_handleSocket(socket)),
         onError: (Object e) {
-          discoveryError = 'Bonjour-Listener: $e';
+          discoveryError = 'TCP-Server: $e';
           onChanged();
         },
       );
-      await _discovery!.start().timeout(const Duration(seconds: 3));
-    } catch (e) {
-      discoveryError = 'Bonjour-Suche eingeschränkt: $e';
-    }
 
-    status = discoveryError == null
-        ? 'LAN aktiv · Bonjour + TCP $fixedPort'
-        : 'LAN aktiv · TCP $fixedPort · Bonjour eingeschränkt';
-    onChanged();
+      await _loadLocalAddresses();
+      await _startUdpDiscovery();
 
-    // Direct /24 TCP probing is the robust cross-platform fallback. It uses
-    // normal unicast connections, not multicast/broadcast, and therefore also
-    // gives iOS a real foreground local-network operation that can trigger its
-    // privacy prompt.
-    unawaited(scanLan());
-    unawaited(_refreshManualTargets());
+      _started = true;
+      _updateStatus();
+      onChanged();
 
-    _syncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      unawaited(scanLan());
+      // Foreground LAN traffic is intentional here. On iOS this is also the
+      // operation that causes the Local Network privacy prompt to appear.
+      unawaited(discoverNow());
       unawaited(_refreshManualTargets());
-      unawaited(syncNow());
-    });
+
+      _maintenanceTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+        _sendDiscoveryPacket('announce');
+        unawaited(_refreshManualTargets());
+        unawaited(syncNow());
+      });
+    } on SocketException catch (e) {
+      await _cleanupSockets();
+      _startFuture = null;
+      throw StateError(
+        'TCP-Port $fixedPort konnte nicht geöffnet werden: ${e.message}. '
+        'Prüfe, ob bereits eine andere HomeClip-Instanz läuft.',
+      );
+    } catch (e) {
+      await _cleanupSockets();
+      _startFuture = null;
+      rethrow;
+    }
   }
 
-  Future<void> stop() async {
-    _syncTimer?.cancel();
-    _syncTimer = null;
-    await _discoverySub?.cancel();
-    _discoverySub = null;
+  Future<void> _startUdpDiscovery() async {
+    if (_udp != null) return;
+    try {
+      final socket = await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        discoveryPort,
+        reuseAddress: true,
+      ).timeout(const Duration(seconds: 4));
+      socket.broadcastEnabled = true;
+      _udp = socket;
+      _udpSub = socket.listen(
+        _onUdpEvent,
+        onError: (Object e) {
+          discoveryError = 'UDP-Discovery: $e';
+          onChanged();
+        },
+      );
+    } catch (e) {
+      // TCP and manual direct connections still work if UDP discovery is not
+      // available. Do not tear down the whole app because of discovery only.
+      discoveryError = 'UDP $discoveryPort nicht verfügbar: $e';
+      _udp?.close();
+      _udp = null;
+    }
+  }
 
-    // Do not let plugin shutdown block application teardown.
-    final discovery = _discovery;
-    final broadcast = _broadcast;
-    _discovery = null;
-    _broadcast = null;
-    if (discovery != null) {
-      unawaited(discovery.stop().catchError((_) {}));
+  void _onUdpEvent(RawSocketEvent event) {
+    if (event != RawSocketEvent.read) return;
+    final socket = _udp;
+    if (socket == null) return;
+
+    while (true) {
+      final datagram = socket.receive();
+      if (datagram == null) break;
+      udpPacketsReceived++;
+      _handleDatagram(datagram);
     }
-    if (broadcast != null) {
-      unawaited(broadcast.stop().catchError((_) {}));
+    onChanged();
+  }
+
+  void _handleDatagram(Datagram datagram) {
+    Map<String, dynamic> message;
+    try {
+      final decoded = jsonDecode(utf8.decode(datagram.data));
+      if (decoded is! Map) {
+        discoveryIgnored++;
+        return;
+      }
+      message = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      discoveryIgnored++;
+      return;
     }
+
+    if (message['app'] != 'homeclip' ||
+        message['v'] != protocolVersion ||
+        message['room'] != settings.roomHash) {
+      discoveryIgnored++;
+      return;
+    }
+
+    final remoteId = message['device'] as String?;
+    final remoteName = message['name'] as String?;
+    final remotePort = message['tcp'] as int?;
+    final kind = message['kind'] as String?;
+
+    if (remoteId == null ||
+        remoteId.isEmpty ||
+        remoteId == settings.deviceId ||
+        remoteName == null ||
+        remotePort == null ||
+        remotePort < 1 ||
+        remotePort > 65535 ||
+        !_isPrivateIPv4(datagram.address.address)) {
+      discoveryIgnored++;
+      return;
+    }
+
+    discoveryAccepted++;
+
+    if (kind == 'discover') {
+      _sendDiscoveryPacket(
+        'announce',
+        target: datagram.address,
+        targetPort: datagram.port,
+      );
+    }
+
+    unawaited(
+      _connectDiscoveredPeer(
+        remoteId: remoteId,
+        host: datagram.address.address,
+        port: remotePort,
+      ),
+    );
+  }
+
+  Future<void> _connectDiscoveredPeer({
+    required String remoteId,
+    required String host,
+    required int port,
+  }) async {
+    final existing = _peers[remoteId];
+    if (existing != null && existing.host == host && existing.port == port) {
+      return;
+    }
+
+    final now = DateTime.now();
+    final lastAttempt = _lastDiscoveryAttempt[remoteId];
+    if (lastAttempt != null && now.difference(lastAttempt).inSeconds < 5) {
+      return;
+    }
+    _lastDiscoveryAttempt[remoteId] = now;
 
     try {
-      await _server?.close().timeout(const Duration(seconds: 1));
+      await connectDirect(
+        '$host:$port',
+        remember: false,
+        connectTimeout: const Duration(seconds: 2),
+        requestTimeout: const Duration(seconds: 3),
+        syncAfterConnect: true,
+        quiet: true,
+      );
     } catch (_) {
-      // Socket teardown must never freeze the UI.
+      // A broadcast may arrive before the remote TCP listener is ready. The
+      // next announcement will retry without generating a UI-blocking scan.
     }
-    _server = null;
-    _peers.clear();
   }
 
-  Future<String> scanLan() async {
-    if (_scanning) return 'LAN-Suche läuft bereits';
-    _scanning = true;
-    lastScanHosts = 0;
-    lastScanPeers = 0;
-    status = 'Durchsuche das Heimnetz …';
+  Future<void> _loadLocalAddresses() async {
+    final addresses = <String>{};
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+        includeLinkLocal: false,
+      ).timeout(const Duration(seconds: 5));
+      for (final network in interfaces) {
+        for (final address in network.addresses) {
+          if (_isPrivateIPv4(address.address)) addresses.add(address.address);
+        }
+      }
+    } catch (_) {
+      // Use the hostname fallback below.
+    }
+
+    if (addresses.isEmpty) {
+      try {
+        final fallback = await InternetAddress.lookup(
+          Platform.localHostname,
+          type: InternetAddressType.IPv4,
+        ).timeout(const Duration(seconds: 3));
+        for (final address in fallback) {
+          if (_isPrivateIPv4(address.address)) addresses.add(address.address);
+        }
+      } catch (_) {
+        // Discovery can still use the limited broadcast address.
+      }
+    }
+
+    localAddresses = addresses.toList(growable: false)..sort();
+    onChanged();
+  }
+
+  static bool _isPrivateIPv4(String address) {
+    final ip = InternetAddress.tryParse(address);
+    if (ip == null || ip.type != InternetAddressType.IPv4) return false;
+    final bytes = ip.rawAddress;
+    return bytes[0] == 10 ||
+        (bytes[0] == 192 && bytes[1] == 168) ||
+        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31);
+  }
+
+  Set<InternetAddress> _broadcastTargets() {
+    final targets = <InternetAddress>{InternetAddress('255.255.255.255')};
+    for (final address in localAddresses) {
+      final parts = address.split('.');
+      if (parts.length == 4) {
+        targets.add(InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'));
+      }
+    }
+    return targets;
+  }
+
+  Map<String, dynamic> _discoveryMessage(String kind) => {
+        'app': 'homeclip',
+        'v': protocolVersion,
+        'kind': kind,
+        'room': settings.roomHash,
+        'device': settings.deviceId,
+        'name': settings.deviceName,
+        'tcp': fixedPort,
+      };
+
+  void _sendDiscoveryPacket(
+    String kind, {
+    InternetAddress? target,
+    int? targetPort,
+  }) {
+    final socket = _udp;
+    if (socket == null) return;
+    final payload = utf8.encode(jsonEncode(_discoveryMessage(kind)));
+
+    try {
+      if (target != null) {
+        socket.send(payload, target, targetPort ?? discoveryPort);
+        udpPacketsSent++;
+      } else {
+        for (final destination in _broadcastTargets()) {
+          socket.send(payload, destination, discoveryPort);
+          udpPacketsSent++;
+        }
+      }
+    } catch (e) {
+      discoveryError = 'UDP-Senden: $e';
+    }
+    onChanged();
+  }
+
+  Future<String> discoverNow() async {
+    if (_discovering) return 'Gerätesuche läuft bereits.';
+    _discovering = true;
+    status = 'Suche HomeClip-Geräte …';
     onChanged();
 
     try {
       if (localAddresses.isEmpty) await _loadLocalAddresses();
-      if (localAddresses.isEmpty) {
-        status = 'Keine private IPv4-Adresse gefunden';
-        return 'Keine private IPv4-Adresse gefunden. WLAN/LAN prüfen.';
+      if (_udp == null) await _startUdpDiscovery();
+      if (_udp == null) {
+        _updateStatus();
+        return 'UDP-Discovery ist nicht verfügbar. Direktverbindung über '
+            'IP-Adresse bleibt möglich.';
       }
 
-      final own = localAddresses.toSet();
-      final candidates = <String>{};
-      for (final address in localAddresses) {
-        final parts = address.split('.');
-        if (parts.length != 4) continue;
-        // Home networks are overwhelmingly /24. Scanning only the local /24
-        // avoids multicast and keeps the fallback lightweight.
-        final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-        for (var i = 1; i <= 254; i++) {
-          final host = '$prefix.$i';
-          if (!own.contains(host)) candidates.add(host);
-        }
-      }
+      _sendDiscoveryPacket('discover');
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      _sendDiscoveryPacket('discover');
+      await Future<void>.delayed(const Duration(milliseconds: 750));
+      _sendDiscoveryPacket('announce');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
 
-      final hosts = candidates.toList(growable: false);
-      lastScanHosts = hosts.length;
-      const batchSize = 48;
-      var successes = 0;
-      for (var offset = 0; offset < hosts.length; offset += batchSize) {
-        final end = (offset + batchSize < hosts.length)
-            ? offset + batchSize
-            : hosts.length;
-        final batch = hosts.sublist(offset, end);
-        final results = await Future.wait(
-          batch.map((host) => _probeHost(host)),
-          eagerError: false,
-        );
-        successes += results.where((ok) => ok).length;
-        lastScanPeers = successes;
-        onChanged();
-      }
-
-      status = _peers.isEmpty
-          ? 'LAN aktiv · keine HomeClip-Geräte erreichbar'
-          : 'Verbunden mit ${_peers.length} Gerät(en)';
-      onChanged();
+      _updateStatus();
       if (_peers.isNotEmpty) unawaited(syncNow());
-      return 'LAN-Suche abgeschlossen: ${hosts.length} Hosts geprüft, '
-          '${_peers.length} HomeClip-Gerät(e) verbunden.';
+      return _peers.isEmpty
+          ? 'Discovery gesendet. Noch kein HomeClip-Gerät geantwortet.'
+          : '${_peers.length} HomeClip-Gerät(e) verbunden.';
     } finally {
-      _scanning = false;
+      _discovering = false;
       onChanged();
-    }
-  }
-
-  Future<bool> _probeHost(String host) async {
-    try {
-      await connectDirect(
-        '$host:$fixedPort',
-        remember: false,
-        connectTimeout: const Duration(milliseconds: 450),
-        requestTimeout: const Duration(milliseconds: 900),
-        syncAfterConnect: false,
-        quiet: true,
-      );
-      return true;
-    } catch (_) {
-      return false;
     }
   }
 
@@ -296,10 +402,10 @@ class P2PService {
     if (port == null || port < 1 || port > 65535) {
       throw const FormatException('Ungültiger TCP-Port.');
     }
+
     final target = '${pieces.first}:$port';
-    if (!_connecting.add(target)) {
-      return 'Verbindung zu $target läuft bereits';
-    }
+    if (!_connecting.add(target)) return 'Verbindung zu $target läuft bereits.';
+
     try {
       final provisional = PeerEndpoint(
         deviceId: target,
@@ -309,10 +415,17 @@ class P2PService {
       );
       final reply = await _requestSingle(
         provisional,
-        {'t': 'hello'},
+        {
+          't': 'hello',
+          'v': protocolVersion,
+          'device': settings.deviceId,
+          'name': settings.deviceName,
+          'port': fixedPort,
+        },
         connectTimeout: connectTimeout,
         requestTimeout: requestTimeout,
       );
+
       if (reply['t'] != 'hello' || reply['v'] != protocolVersion) {
         throw StateError(
           'Gegenstelle antwortet nicht mit HomeClip-Protokoll v$protocolVersion.',
@@ -326,6 +439,7 @@ class P2PService {
       if (remoteId == settings.deviceId) {
         throw StateError('Das ist dieses Gerät selbst.');
       }
+
       _peers[remoteId] = PeerEndpoint(
         deviceId: remoteId,
         name: remoteName,
@@ -333,106 +447,83 @@ class P2PService {
         port: port,
       );
       _failedConnections.remove(remoteId);
+      handshakeSucceeded++;
       if (remember) _manualTargets.add(target);
-      if (!quiet) status = 'Direkt verbunden: $remoteName';
+      if (!quiet) status = 'Verbunden mit $remoteName';
       onChanged();
       if (syncAfterConnect) unawaited(syncNow());
       return 'Verbunden mit $remoteName ($target)';
-    } on SocketException catch (e) {
-      throw StateError(
-        'TCP $target nicht erreichbar: ${e.message}. '
-        'Windows-Firewall, IP und Port prüfen.',
-      );
-    } on TimeoutException {
-      throw StateError(
-        'Zeitüberschreitung zu $target. Firewall oder iOS-LAN-Freigabe prüfen.',
-      );
     } on FormatException {
       rethrow;
+    } on SocketException catch (e) {
+      handshakeFailed++;
+      throw StateError('TCP $target nicht erreichbar: ${e.message}.');
+    } on TimeoutException {
+      handshakeFailed++;
+      throw StateError('Zeitüberschreitung zu $target.');
     } catch (e) {
+      handshakeFailed++;
       throw StateError(
         'HomeClip-Handshake mit $target fehlgeschlagen: $e. '
-        'Prüfe den Netzwerkschlüssel.',
+        'Prüfe, ob beide Geräte denselben Schlüssel verwenden.',
       );
     } finally {
       _connecting.remove(target);
+      onChanged();
     }
   }
 
   Future<void> _refreshManualTargets() async {
-    for (final target in _manualTargets.toList()) {
-      try {
-        await connectDirect(target, remember: false);
-      } catch (_) {
-        // Device may be offline. Keep saved endpoint for later retries.
-      }
-    }
-  }
-
-  Future<void> _onDiscoveryEvent(BonsoirDiscoveryEvent event) async {
-    final service = event.service;
-    if (service == null) return;
-
-    if (event is BonsoirDiscoveryServiceFoundEvent) {
-      discoveredServices++;
-      onChanged();
-      try {
-        if (_discovery != null) {
-          await service
-              .resolve(_discovery!.serviceResolver)
-              .timeout(const Duration(seconds: 2));
-        }
-      } catch (e) {
-        discoveryError = 'Bonjour-Auflösung: $e';
-        onChanged();
-      }
-      return;
-    }
-
-    if (event is BonsoirDiscoveryServiceResolvedEvent ||
-        event is BonsoirDiscoveryServiceUpdatedEvent) {
-      resolvedServices++;
-      final deviceId = service.attributes['device'];
-      final room = service.attributes['room'];
-      if (deviceId == settings.deviceId ||
-          (room != null && room != settings.roomHash)) {
-        ignoredServices++;
-        onChanged();
-        return;
-      }
-      final addresses = service.hostAddresses.where(_isPrivateIPv4).toList();
-      if (addresses.isEmpty) {
-        ignoredServices++;
-        discoveryError = 'Bonjour lieferte keinen nutzbaren LAN-IPv4-Host';
-        onChanged();
-        return;
-      }
-      for (final host in addresses) {
+    final targets = _manualTargets.toList(growable: false);
+    if (targets.isEmpty) return;
+    await Future.wait(
+      targets.map((target) async {
         try {
           await connectDirect(
-            '$host:${service.port}',
+            target,
             remember: false,
             connectTimeout: const Duration(seconds: 2),
             requestTimeout: const Duration(seconds: 3),
+            syncAfterConnect: false,
+            quiet: true,
           );
-          return;
-        } catch (e) {
-          discoveryError = 'Bonjour-Peer nicht erreichbar: $e';
+        } catch (_) {
+          // Device may be offline. Keep endpoint for a later retry.
         }
-      }
-      ignoredServices++;
-      onChanged();
-      return;
-    }
+      }),
+      eagerError: false,
+    );
+  }
 
-    if (event is BonsoirDiscoveryServiceLostEvent) {
-      final deviceId = service.attributes['device'];
-      if (deviceId != null && _peers.remove(deviceId) != null) {
-        status = _peers.isEmpty
-            ? 'LAN aktiv · keine erreichbaren Geräte'
-            : 'Verbunden mit ${_peers.length} Gerät(en)';
-        onChanged();
-      }
+  Future<void> notifyPeers() async {
+    final currentPeers = peers;
+    if (currentPeers.isEmpty) return;
+    await Future.wait(
+      currentPeers.map((peer) async {
+        try {
+          await _requestSingle(
+            peer,
+            {'t': 'poke'},
+            connectTimeout: const Duration(seconds: 2),
+            requestTimeout: const Duration(seconds: 3),
+          );
+        } catch (_) {
+          // Regular sync/liveness handling will clean up unavailable peers.
+        }
+      }),
+      eagerError: false,
+    );
+  }
+
+  void _updateStatus() {
+    if (!_started && _server == null) {
+      status = 'Noch nicht gestartet';
+    } else if (_peers.isEmpty) {
+      status = _udp == null
+          ? 'LAN aktiv · TCP $fixedPort · Discovery eingeschränkt'
+          : 'LAN aktiv · warte auf HomeClip-Geräte';
+    } else {
+      status = 'Verbunden mit ${_peers.length} Gerät(en)';
     }
   }
 
@@ -449,6 +540,7 @@ class P2PService {
           _failedConnections[peer.deviceId] = failures;
           if (failures >= 3) {
             _peers.remove(peer.deviceId);
+            _updateStatus();
             onChanged();
           }
         }
@@ -461,7 +553,7 @@ class P2PService {
   Future<void> _syncPeer(PeerEndpoint peer) async {
     final response = await _requestSingle(peer, {'t': 'index'});
     if (response['t'] != 'index') return;
-    final entries = (response['items'] as List<dynamic>? ?? const []);
+    final entries = response['items'] as List<dynamic>? ?? const [];
     for (final raw in entries) {
       final map = Map<String, dynamic>.from(raw as Map);
       final remoteHasPayload = map.remove('hasPayload') == true;
@@ -495,7 +587,7 @@ class P2PService {
   Future<void> download(String id, {PeerEndpoint? preferredPeer}) async {
     final candidates = <PeerEndpoint>[
       if (preferredPeer != null) preferredPeer,
-      ...peers.where((p) => p.deviceId != preferredPeer?.deviceId),
+      ...peers.where((peer) => peer.deviceId != preferredPeer?.deviceId),
     ];
     for (final peer in candidates) {
       try {
@@ -506,12 +598,10 @@ class P2PService {
           return;
         }
       } catch (_) {
-        // Try next peer.
+        // Try the next reachable peer.
       }
     }
-    throw StateError(
-      'Datei ist derzeit auf keinem erreichbaren Gerät verfügbar.',
-    );
+    throw StateError('Datei ist derzeit auf keinem erreichbaren Gerät verfügbar.');
   }
 
   Future<bool> _downloadFromPeer(PeerEndpoint peer, String id) async {
@@ -528,38 +618,42 @@ class P2PService {
 
     final done = Completer<bool>();
     late final StreamSubscription<Map<String, dynamic>> subscription;
-    subscription = reader.frames.listen((frame) async {
-      switch (frame['t']) {
-        case 'file_meta':
-          metadata = ClipItem.fromJson(
-            Map<String, dynamic>.from(frame['item'] as Map),
-          );
-          break;
-        case 'chunk':
-          chunks.add(base64Decode(frame['data'] as String));
-          break;
-        case 'done':
-          await chunks.close();
-          if (!done.isCompleted) done.complete(true);
-          break;
-        case 'missing':
-          await chunks.close();
-          if (!done.isCompleted) done.complete(false);
-          break;
-        case 'error':
-          error = StateError(frame['message'] as String? ?? 'Peer error');
-          await chunks.close();
-          if (!done.isCompleted) done.complete(false);
-          break;
-      }
-    }, onError: (Object e, StackTrace st) async {
-      error = e;
-      await chunks.close();
-      if (!done.isCompleted) done.complete(false);
-    }, onDone: () async {
-      if (!chunks.isClosed) await chunks.close();
-      if (!done.isCompleted) done.complete(metadata != null);
-    });
+    subscription = reader.frames.listen(
+      (frame) async {
+        switch (frame['t']) {
+          case 'file_meta':
+            metadata = ClipItem.fromJson(
+              Map<String, dynamic>.from(frame['item'] as Map),
+            );
+            break;
+          case 'chunk':
+            chunks.add(base64Decode(frame['data'] as String));
+            break;
+          case 'done':
+            await chunks.close();
+            if (!done.isCompleted) done.complete(true);
+            break;
+          case 'missing':
+            await chunks.close();
+            if (!done.isCompleted) done.complete(false);
+            break;
+          case 'error':
+            error = StateError(frame['message'] as String? ?? 'Peer error');
+            await chunks.close();
+            if (!done.isCompleted) done.complete(false);
+            break;
+        }
+      },
+      onError: (Object e, StackTrace st) async {
+        error = e;
+        await chunks.close();
+        if (!done.isCompleted) done.complete(false);
+      },
+      onDone: () async {
+        if (!chunks.isClosed) await chunks.close();
+        if (!done.isCompleted) done.complete(metadata != null);
+      },
+    );
 
     await writer.send({'t': 'get', 'id': id});
 
@@ -597,20 +691,27 @@ class P2PService {
     final reader = FrameReader(socket, codec)..start();
     final completer = Completer<Map<String, dynamic>>();
     late final StreamSubscription<Map<String, dynamic>> sub;
-    sub = reader.frames.listen((frame) {
-      if (!completer.isCompleted) completer.complete(frame);
-    }, onError: (Object e, StackTrace st) {
-      if (!completer.isCompleted) completer.completeError(e, st);
-    }, onDone: () {
-      if (!completer.isCompleted) {
-        completer.completeError(StateError('Peer disconnected'));
-      }
-    });
-    await writer.send(request);
-    final result = await completer.future.timeout(requestTimeout);
-    await sub.cancel();
-    socket.destroy();
-    return result;
+    sub = reader.frames.listen(
+      (frame) {
+        if (!completer.isCompleted) completer.complete(frame);
+      },
+      onError: (Object e, StackTrace st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.completeError(StateError('Peer disconnected'));
+        }
+      },
+    );
+
+    try {
+      await writer.send(request);
+      return await completer.future.timeout(requestTimeout);
+    } finally {
+      await sub.cancel();
+      socket.destroy();
+    }
   }
 
   Future<void> _handleSocket(Socket socket) async {
@@ -622,18 +723,49 @@ class P2PService {
       );
       switch (request['t']) {
         case 'hello':
+          final remoteId = request['device'] as String?;
+          final remoteName = request['name'] as String?;
+          final remotePort = request['port'] as int? ?? fixedPort;
+          final remoteHost = socket.remoteAddress.address;
+
+          if (remoteId != null &&
+              remoteId.isNotEmpty &&
+              remoteId != settings.deviceId &&
+              remoteName != null &&
+              remotePort > 0 &&
+              remotePort <= 65535 &&
+              _isPrivateIPv4(remoteHost)) {
+            _peers[remoteId] = PeerEndpoint(
+              deviceId: remoteId,
+              name: remoteName,
+              host: remoteHost,
+              port: remotePort,
+            );
+            _failedConnections.remove(remoteId);
+            _updateStatus();
+            onChanged();
+          }
+
           await writer.send({
             't': 'hello',
             'v': protocolVersion,
             'device': settings.deviceId,
             'name': settings.deviceName,
+            'port': fixedPort,
           });
+          if (remoteId != null && remoteId != settings.deviceId) {
+            unawaited(syncNow());
+          }
           break;
         case 'index':
           await writer.send({
             't': 'index',
-            'items': storage.allItems.map((e) => e.toNetworkJson()).toList(),
+            'items': storage.allItems.map((item) => item.toNetworkJson()).toList(),
           });
+          break;
+        case 'poke':
+          await writer.send({'t': 'ok'});
+          unawaited(syncNow());
           break;
         case 'get':
           final id = request['id'] as String?;
@@ -656,7 +788,7 @@ class P2PService {
           await for (final bytes in file.openRead()) {
             var offset = 0;
             while (offset < bytes.length) {
-              final end = (offset + chunkSize < bytes.length)
+              final end = offset + chunkSize < bytes.length
                   ? offset + chunkSize
                   : bytes.length;
               await writer.send({
@@ -673,10 +805,41 @@ class P2PService {
           await writer.send({'t': 'error', 'message': 'Unknown request'});
       }
     } catch (_) {
-      // Wrong key, malformed request or disconnected peer: silently drop.
+      // Wrong key, malformed request or disconnected peer: drop connection.
     } finally {
       socket.destroy();
     }
+  }
+
+  Future<void> stop() async {
+    _maintenanceTimer?.cancel();
+    _maintenanceTimer = null;
+    await _cleanupSockets();
+    _peers.clear();
+    _connecting.clear();
+    _failedConnections.clear();
+    _started = false;
+    _startFuture = null;
+    status = 'Gestoppt';
+    onChanged();
+  }
+
+  Future<void> _cleanupSockets() async {
+    try {
+      await _udpSub?.cancel();
+    } catch (_) {}
+    _udpSub = null;
+    _udp?.close();
+    _udp = null;
+
+    try {
+      await _serverSub?.cancel();
+    } catch (_) {}
+    _serverSub = null;
+    try {
+      await _server?.close().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    _server = null;
   }
 }
 

@@ -98,8 +98,7 @@ class AppController extends ChangeNotifier {
     detectedDeviceName = await deviceIdentityService.detectName();
     settings = settings!.copyWith(deviceName: detectedDeviceName);
     await settingsService.save(settings!);
-    // Avoid restarting Bonjour here. The new name is used after the next app
-    // start and this keeps Windows from blocking on Bonjour shutdown.
+    // The refreshed name is advertised by the next UDP announcement.
     notifyListeners();
   }
 
@@ -130,9 +129,9 @@ class AppController extends ChangeNotifier {
       throw StateError(lastError ?? 'P2P-Netzwerk konnte nicht gestartet werden.');
     }
     try {
-      return await p2p!.scanLan().timeout(const Duration(seconds: 10));
+      return await p2p!.discoverNow().timeout(const Duration(seconds: 6));
     } on TimeoutException {
-      throw StateError('LAN-Suche nach 10 Sekunden abgebrochen.');
+      throw StateError('Gerätesuche nach 6 Sekunden abgebrochen.');
     }
   }
 
@@ -174,7 +173,7 @@ class AppController extends ChangeNotifier {
     );
     await storage.upsert(item);
     notifyListeners();
-    await p2p?.syncNow();
+    unawaited(p2p?.notifyPeers() ?? Future<void>.value());
   }
 
   Future<bool> pasteClipboard() async {
@@ -218,7 +217,7 @@ class AppController extends ChangeNotifier {
     );
     await storage.importFile(metadata, picked.path!);
     notifyListeners();
-    await p2p?.syncNow();
+    unawaited(p2p?.notifyPeers() ?? Future<void>.value());
   }
 
   ClipKind _kindFromMime(String? mime) {
@@ -236,7 +235,7 @@ class AppController extends ChangeNotifier {
   Future<void> deleteItem(ClipItem item) async {
     await storage.markDeleted(item.id);
     notifyListeners();
-    await p2p?.syncNow();
+    unawaited(p2p?.notifyPeers() ?? Future<void>.value());
   }
 
   Future<void> downloadItem(ClipItem item) async {

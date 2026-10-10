@@ -1,0 +1,15 @@
+HomeClip v0.3.0 update
+
+Replace these files in the repository with the files from this patch.
+No local Flutter installation is needed.
+
+Important network change:
+- removed Bonjour/Bonsoir completely
+- removed /24 TCP mass scan completely
+- UDP 45872 = discovery only
+- TCP 45873 = encrypted handshake/sync
+
+GitHub Actions cost control:
+Preflight -> Android -> Windows -> iOS.
+iOS cannot start unless every cheaper stage succeeded.
+Flutter is pinned to 3.47.7 and the Preflight pubspec.lock is reused by all jobs.

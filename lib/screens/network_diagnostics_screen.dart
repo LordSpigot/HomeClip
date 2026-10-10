@@ -30,8 +30,8 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
     setState(() {
       _busy = true;
       _result = Platform.isIOS
-          ? 'Suche im LAN … Falls iOS fragt, bitte „Erlauben“ wählen.'
-          : 'Suche im LAN …';
+          ? 'Sende HomeClip-Discovery … Falls iOS fragt, bitte „Erlauben“ wählen.'
+          : 'Sende HomeClip-Discovery …';
     });
     try {
       final result = await widget.controller.scanLocalNetwork();
@@ -98,6 +98,15 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                     ),
                 const Divider(height: 30),
                 Text('Verbindungsstatus: ${controller.networkStatus}'),
+                if (controller.lastError != null) ...[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    'Startfehler: ${controller.lastError}',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Text(controller.discoveryDiagnostic),
                 const SizedBox(height: 14),
@@ -112,8 +121,8 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                       : const Icon(Icons.radar_rounded),
                   label: Text(
                     Platform.isIOS
-                        ? 'Lokales Netzwerk aktivieren & Geräte suchen'
-                        : 'Geräte im LAN suchen',
+                        ? 'Lokales Netzwerk prüfen & Geräte suchen'
+                        : 'HomeClip-Geräte suchen',
                   ),
                 ),
                 if (Platform.isIOS) ...[
@@ -121,8 +130,8 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                   const Text(
                     'iOS zeigt die Freigabe für „Lokales Netzwerk“ erst an, '
                     'wenn HomeClip im Vordergrund wirklich auf dein LAN zugreift. '
-                    'Der Button oben führt deshalb einen direkten TCP-LAN-Scan aus. '
-                    'Dafür ist kein Multicast-Entitlement nötig.',
+                    'HomeClip sendet dafür nur wenige UDP-Broadcasts im Heimnetz. '
+                    'Es werden keine 253 IP-Adressen mehr durchprobiert.',
                   ),
                 ],
                 const Divider(height: 35),
@@ -162,9 +171,10 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                 ],
                 const SizedBox(height: 18),
                 const Text(
-                  'Windows: Falls das iPhone Windows nicht erreichen kann, muss '
-                  'HomeClip in der Windows-Firewall für private Netzwerke erlaubt '
-                  'sein. Gast-WLAN oder Client-/AP-Isolation verhindert P2P.',
+                  'HomeClip nutzt UDP 45872 nur zur Geräteerkennung und TCP 45873 '
+                  'für den verschlüsselten Sync. Unter Windows sollte dein Heim-WLAN '
+                  'als privates Netzwerk eingestuft sein. Gast-WLAN oder '
+                  'Client-/AP-Isolation verhindert P2P.',
                 ),
                 const SizedBox(height: 12),
                 Text(

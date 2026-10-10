@@ -1,44 +1,46 @@
-# HomeClip v0.2.2 – GitHub-only Build
+# HomeClip v0.3.0 – GitHub-only Build
 
-HomeClip ist eine private P2P-Ablage für Text, Bilder, Videos und Dateien im Heimnetz.
-Es wird nur synchronisiert, was du bewusst in HomeClip hinzufügst.
+HomeClip ist eine private, bewusst manuell befüllte Heimnetz-Ablage für Text,
+Bilder, Videos und Dateien. Es gibt keinen zentralen Server und kein automatisches
+Mitlesen der System-Zwischenablage.
 
-## v0.2.2 Netzwerk-Fix
+## Netzwerkarchitektur v0.3
 
-- P2P startet auf iOS erst nach dem ersten sichtbaren Flutter-Frame.
-- Bonjour/mDNS bleibt aktiv, ist aber nicht mehr die einzige Discovery-Methode.
-- Zusätzlicher direkter TCP-LAN-Scan auf Port 45873 ohne Multicast/Broadcast.
-- Der LAN-Scan läuft asynchron und mit kurzen Timeouts.
-- Die Windows-Netzwerkdiagnose startet Bonjour nicht mehr komplett neu und kann dadurch nicht mehr auf einem hängenden Bonjour-Stop warten.
-- Fester HomeClip-Port 45873 für zuverlässige direkte Discovery.
-- iOS behält `NSLocalNetworkUsageDescription` und `_homeclip._tcp` in `NSBonjourServices`, nutzt aber keinen benutzerdefinierten AppDelegate/MethodChannel mehr.
+- UDP **45872**: sehr kleine Discovery-Broadcasts im LAN
+- TCP **45873**: verschlüsselter HomeClip-Handshake, Metadaten und Dateiübertragung
+- kein Bonjour / mDNS / Bonsoir mehr
+- kein Scan aller 253 Hosts im Subnetz mehr
+- AES-256-GCM für HomeClip-Protokolldaten
+- Geräte mit anderem HomeClip-Schlüssel werden bereits über den Room-Hash ignoriert;
+  der eigentliche Handshake ist zusätzlich verschlüsselt
 
-## Lokal muss nichts installiert werden
+## GitHub Actions – Kostenbremse
 
-Du brauchst lokal weder Flutter noch Android Studio noch Xcode.
+Der Workflow läuft absichtlich sequenziell:
 
-Repo-Root:
+1. **Preflight auf Ubuntu** – `pub get`, `flutter analyze`, Patch-Prüfung
+2. **Android** – nur wenn Preflight grün ist
+3. **Windows** – nur wenn Android grün ist
+4. **iOS/macOS** – erst ganz zuletzt, wenn alles davor grün ist
 
-- `.github/workflows/build.yml`
-- `lib/`
-- `tool/patch_platforms.py`
-- `pubspec.yaml`
-- `analysis_options.yaml`
+Flutter ist auf **3.47.7** gepinnt. Der Workflow startet ausschließlich manuell
+über `Actions -> Build HomeClip -> Run workflow`. `concurrency` verhindert zwei
+parallele HomeClip-Builds.
 
-## Build
+## Android
 
-1. Dateien in dein GitHub-Repository übernehmen.
-2. GitHub → Actions → `Build HomeClip`.
-3. `Run workflow`.
-4. Artifacts herunterladen:
-   - `HomeClip-Android`
-   - `HomeClip-Windows`
-   - `HomeClip-iOS-unsigned`
+Für den privaten v0.3.0-Build wird `targetSdk` bewusst auf **36** gepinnt. Damit bleibt der normale Socket-Zugriff im Heimnetz auf Android 16/17 im Legacy-Modus, ohne schon die neue Android-17-Runtime-Berechtigung `ACCESS_LOCAL_NETWORK` einzubauen. Wenn HomeClip später in einen Store soll, wird diese Berechtigung sauber nachgerüstet.
 
-## iOS-Test
+## Windows
 
-Nach der Installation HomeClip öffnen und im Vordergrund lassen. HomeClip startet den LAN-Zugriff erst nach dem ersten sichtbaren Frame. Unter `Einstellungen → Netzwerkdiagnose` gibt es zusätzlich `Lokales Netzwerk aktivieren & Geräte suchen`. Dieser Button führt normale TCP-Unicast-Verbindungen im lokalen /24-Netz aus und soll damit den iOS-Local-Network-Dialog auslösen.
+Das Heimnetz sollte in Windows als **Privat** eingestuft sein. HomeClip lauscht
+auf TCP 45873 und nutzt UDP 45872 zur Erkennung. Bei einer Firewall-Abfrage nur
+private Netzwerke erlauben.
 
-## Windows-Firewall
+## iOS
 
-HomeClip lauscht fest auf TCP-Port 45873. Für eingehende Verbindungen vom iPhone muss Windows HomeClip im privaten Netzwerk zulassen. Die App selbst benötigt keine Administratorrechte.
+`NSLocalNetworkUsageDescription` wird beim Build in die App geschrieben. HomeClip
+startet die Discovery erst nach dem ersten sichtbaren Flutter-Frame. Der erste
+UDP-LAN-Zugriff soll dadurch im Vordergrund erfolgen.
+
+Die erzeugte IPA ist absichtlich **unsigniert**.
