@@ -7,22 +7,36 @@ import 'package:mime/mime.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/clip_item.dart';
+import 'device_identity_service.dart';
+import 'local_network_permission_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
 
 class AppController extends ChangeNotifier {
-  AppController(this.settingsService);
+  AppController(
+    this.settingsService, {
+    DeviceIdentityService? deviceIdentityService,
+    LocalNetworkPermissionService? localNetworkPermissionService,
+  })  : deviceIdentityService =
+            deviceIdentityService ?? DeviceIdentityService(),
+        localNetworkPermissionService =
+            localNetworkPermissionService ?? LocalNetworkPermissionService();
 
   final SettingsService settingsService;
+  final DeviceIdentityService deviceIdentityService;
+  final LocalNetworkPermissionService localNetworkPermissionService;
   final StorageService storage = StorageService();
+
   AppSettings? settings;
   P2PService? p2p;
   bool initialized = false;
   String? lastError;
+  String detectedDeviceName = 'HomeClip-Gerät';
 
   List<ClipItem> get items => storage.visibleItems;
   int get peerCount => p2p?.peers.length ?? 0;
+  String get networkStatus => p2p?.status ?? 'Nicht gestartet';
 
   ThemeMode get themeMode => switch (settings?.themeMode) {
         'light' => ThemeMode.light,
@@ -32,14 +46,37 @@ class AppController extends ChangeNotifier {
 
   Future<void> initialize() async {
     await storage.initialize();
+    detectedDeviceName = await deviceIdentityService.detectName();
     settings = await settingsService.load();
-    if (settings != null) await _startP2P();
+
+    if (settings != null) {
+      // v0.2 migration: device names are now owned by automatic detection.
+      if (settings!.deviceName != detectedDeviceName) {
+        settings = settings!.copyWith(deviceName: detectedDeviceName);
+        await settingsService.save(settings!);
+      }
+      await _startP2P();
+    }
+
     initialized = true;
     notifyListeners();
   }
 
-  Future<void> configureNetwork({required String key, String? deviceName}) async {
-    settings = await settingsService.saveInitial(networkKey: key, deviceName: deviceName);
+  Future<void> configureNetwork({required String key}) async {
+    detectedDeviceName = await deviceIdentityService.detectName();
+    settings = await settingsService.saveInitial(
+      networkKey: key,
+      deviceName: detectedDeviceName,
+    );
+    await _startP2P();
+    notifyListeners();
+  }
+
+  Future<void> redetectDeviceName() async {
+    if (settings == null) return;
+    detectedDeviceName = await deviceIdentityService.detectName();
+    settings = settings!.copyWith(deviceName: detectedDeviceName);
+    await settingsService.save(settings!);
     await _startP2P();
     notifyListeners();
   }
@@ -47,7 +84,12 @@ class AppController extends ChangeNotifier {
   Future<void> _startP2P() async {
     if (settings == null) return;
     await p2p?.stop();
-    p2p = P2PService(settings: settings!, storage: storage, onChanged: notifyListeners);
+    await localNetworkPermissionService.triggerIfNeeded();
+    p2p = P2PService(
+      settings: settings!,
+      storage: storage,
+      onChanged: notifyListeners,
+    );
     try {
       await p2p!.start();
       lastError = null;
@@ -88,19 +130,20 @@ class AppController extends ChangeNotifier {
       ClipKind.file => FileType.any,
       ClipKind.text => FileType.any,
     };
-    final result = await FilePicker.pickFiles(
-    type: type,
-    allowMultiple: false,
-  );
-    if (result == null || result.files.isEmpty) return;
-    final picked = result.files.single;
+
+    final picked = await FilePicker.pickFile(type: type);
+    if (picked == null) return;
     if (picked.path == null) {
-      throw StateError('Die ausgewählte Datei hat auf diesem Gerät keinen lesbaren Pfad.');
+      throw StateError(
+        'Die ausgewählte Datei hat auf diesem Gerät keinen lesbaren Pfad.',
+      );
     }
+
     final file = File(picked.path!);
     final length = await file.length();
     final mime = lookupMimeType(picked.path!);
-    final inferred = requestedKind == ClipKind.file ? _kindFromMime(mime) : requestedKind;
+    final inferred =
+        requestedKind == ClipKind.file ? _kindFromMime(mime) : requestedKind;
     final metadata = ClipItem(
       id: const Uuid().v4(),
       kind: inferred,
@@ -122,7 +165,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> copyText(ClipItem item) async {
-    if (item.text != null) await Clipboard.setData(ClipboardData(text: item.text!));
+    if (item.text != null) {
+      await Clipboard.setData(ClipboardData(text: item.text!));
+    }
   }
 
   Future<void> deleteItem(ClipItem item) async {
@@ -141,14 +186,6 @@ class AppController extends ChangeNotifier {
     if (settings == null) return;
     settings = settings!.copyWith(themeMode: value);
     await settingsService.save(settings!);
-    notifyListeners();
-  }
-
-  Future<void> updateDeviceName(String value) async {
-    if (settings == null || value.trim().isEmpty) return;
-    settings = settings!.copyWith(deviceName: value.trim());
-    await settingsService.save(settings!);
-    await _startP2P();
     notifyListeners();
   }
 

@@ -20,7 +20,8 @@ class AppSettings {
   final String themeMode;
   final int autoDownloadBytes;
 
-  String get roomHash => sha256.convert(utf8.encode(networkKey)).toString().substring(0, 16);
+  String get roomHash =>
+      sha256.convert(utf8.encode(networkKey)).toString().substring(0, 16);
 
   AppSettings copyWith({
     String? deviceName,
@@ -54,9 +55,10 @@ class SettingsService {
     final networkKey = await _prefs.getString(_networkKeyKey);
     if (networkKey == null || networkKey.isEmpty) return null;
 
-    final name = await _prefs.getString(_deviceNameKey) ?? 'HomeClip ${deviceId.substring(0, 4)}';
+    final name = await _prefs.getString(_deviceNameKey) ?? '';
     final theme = await _prefs.getString(_themeModeKey) ?? 'system';
-    final threshold = await _prefs.getInt(_autoDownloadKey) ?? 50 * 1024 * 1024;
+    final threshold =
+        await _prefs.getInt(_autoDownloadKey) ?? 50 * 1024 * 1024;
 
     return AppSettings(
       deviceId: deviceId,
@@ -69,15 +71,12 @@ class SettingsService {
 
   Future<AppSettings> saveInitial({
     required String networkKey,
-    String? deviceName,
+    required String deviceName,
   }) async {
     var deviceId = await _prefs.getString(_deviceIdKey);
     deviceId ??= const Uuid().v4();
-    final name = (deviceName == null || deviceName.trim().isEmpty)
-        ? 'HomeClip ${deviceId.substring(0, 4)}'
-        : deviceName.trim();
     await _prefs.setString(_deviceIdKey, deviceId);
-    await _prefs.setString(_deviceNameKey, name);
+    await _prefs.setString(_deviceNameKey, deviceName.trim());
     await _prefs.setString(_networkKeyKey, networkKey.trim());
     await _prefs.setString(_themeModeKey, 'system');
     await _prefs.setInt(_autoDownloadKey, 50 * 1024 * 1024);

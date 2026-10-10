@@ -13,7 +13,6 @@ class SetupScreen extends StatefulWidget {
 
 class _SetupScreenState extends State<SetupScreen> {
   final _keyController = TextEditingController();
-  final _nameController = TextEditingController();
   bool _busy = false;
 
   @override
@@ -30,20 +29,24 @@ class _SetupScreenState extends State<SetupScreen> {
                 children: [
                   const Icon(Icons.content_paste_go_rounded, size: 72),
                   const SizedBox(height: 18),
-                  Text('HomeClip', style: Theme.of(context).textTheme.displaySmall, textAlign: TextAlign.center),
+                  Text(
+                    'HomeClip',
+                    style: Theme.of(context).textTheme.displaySmall,
+                    textAlign: TextAlign.center,
+                  ),
                   const SizedBox(height: 8),
                   Text(
                     'Deine manuell befüllte P2P-Ablage im Heimnetz – ohne zentralen Server.',
                     style: Theme.of(context).textTheme.bodyLarge,
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 28),
-                  TextField(
-                    controller: _nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Gerätename (optional)',
-                      hintText: 'z. B. iPhone, Gaming-PC, Tablet',
-                      border: OutlineInputBorder(),
+                  const SizedBox(height: 24),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.devices_rounded),
+                      title: const Text('Dieses Gerät'),
+                      subtitle: Text(widget.controller.detectedDeviceName),
+                      trailing: const Icon(Icons.auto_awesome_rounded),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -59,26 +62,32 @@ class _SetupScreenState extends State<SetupScreen> {
                         tooltip: 'Aus Zwischenablage',
                         icon: const Icon(Icons.content_paste_rounded),
                         onPressed: () async {
-                          final data = await Clipboard.getData(Clipboard.kTextPlain);
-                          if (data?.text != null) _keyController.text = data!.text!.trim();
+                          final data =
+                              await Clipboard.getData(Clipboard.kTextPlain);
+                          if (data?.text != null) {
+                            _keyController.text = data!.text!.trim();
+                          }
                         },
                       ),
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Der Schlüssel wird zur Verschlüsselung verwendet. Verwende denselben Schlüssel auf jedem Gerät.',
+                    'Der Schlüssel verschlüsselt die Übertragung. Verwende denselben Schlüssel auf jedem Gerät.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 14),
                   OutlinedButton.icon(
                     onPressed: () async {
-                      final key = widget.controller.settingsService.generateNetworkKey();
+                      final key = widget.controller.settingsService
+                          .generateNetworkKey();
                       setState(() => _keyController.text = key);
                       await Clipboard.setData(ClipboardData(text: key));
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Neuer Schlüssel erzeugt und kopiert')),
+                          const SnackBar(
+                            content: Text('Neuer Schlüssel erzeugt und kopiert'),
+                          ),
                         );
                       }
                     },
@@ -110,7 +119,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     setState(() => _busy = true);
     try {
-      await widget.controller.configureNetwork(key: key, deviceName: _nameController.text);
+      await widget.controller.configureNetwork(key: key);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

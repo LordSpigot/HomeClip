@@ -3,37 +3,39 @@ import 'package:flutter/services.dart';
 
 import '../services/app_controller.dart';
 
-class SettingsScreen extends StatefulWidget {
+class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.controller});
   final AppController controller;
 
   @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
-}
-
-class _SettingsScreenState extends State<SettingsScreen> {
-  late final TextEditingController _name;
-
-  @override
-  void initState() {
-    super.initState();
-    _name = TextEditingController(text: widget.controller.settings?.deviceName ?? '');
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final settings = widget.controller.settings!;
+    final settings = controller.settings!;
     return Scaffold(
       appBar: AppBar(title: const Text('Einstellungen')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          TextField(
-            controller: _name,
-            decoration: const InputDecoration(labelText: 'Gerätename', border: OutlineInputBorder()),
-            onSubmitted: widget.controller.updateDeviceName,
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.devices_rounded),
+              title: const Text('Gerätename'),
+              subtitle: Text('${settings.deviceName}\nAutomatisch erkannt'),
+              isThreeLine: true,
+              trailing: IconButton(
+                tooltip: 'Neu erkennen',
+                onPressed: () async {
+                  await controller.redetectDeviceName();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Gerätename neu erkannt')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 8),
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Netzwerkschlüssel'),
@@ -41,9 +43,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             trailing: IconButton(
               tooltip: 'Schlüssel kopieren',
               onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: settings.networkKey));
+                await Clipboard.setData(
+                  ClipboardData(text: settings.networkKey),
+                );
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Schlüssel kopiert')));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Schlüssel kopiert')),
+                  );
                 }
               },
               icon: const Icon(Icons.copy_rounded),
@@ -51,21 +57,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const Divider(),
           DropdownButtonFormField<String>(
-            value: settings.themeMode,
+            initialValue: settings.themeMode,
             decoration: const InputDecoration(labelText: 'Darstellung'),
             items: const [
-              DropdownMenuItem(value: 'system', child: Text('System')), 
+              DropdownMenuItem(value: 'system', child: Text('System')),
               DropdownMenuItem(value: 'light', child: Text('Hell')),
               DropdownMenuItem(value: 'dark', child: Text('Dunkel')),
             ],
             onChanged: (value) {
-              if (value != null) widget.controller.setTheme(value);
+              if (value != null) controller.setTheme(value);
             },
           ),
           const SizedBox(height: 22),
-          Text('Automatischer Dateisync', style: Theme.of(context).textTheme.titleMedium),
+          Text(
+            'Automatischer Dateisync',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
           const SizedBox(height: 8),
-          const Text('Dateien bis zur gewählten Größe werden automatisch repliziert. Größere Videos/Dateien erscheinen sofort als Metadaten und werden erst mit „Laden“ übertragen.'),
+          const Text(
+            'Dateien bis zur gewählten Größe werden automatisch repliziert. Größere Videos/Dateien erscheinen sofort als Metadaten und werden erst mit „Laden“ übertragen.',
+          ),
           const SizedBox(height: 10),
           SegmentedButton<int>(
             segments: const [
@@ -74,15 +85,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ButtonSegment(value: 200 * 1024 * 1024, label: Text('200 MB')),
             ],
             selected: {settings.autoDownloadBytes},
-            onSelectionChanged: (s) => widget.controller.setAutoDownloadBytes(s.first),
+            onSelectionChanged: (s) =>
+                controller.setAutoDownloadBytes(s.first),
           ),
           const SizedBox(height: 22),
           Card(
             child: ListTile(
-              leading: const Icon(Icons.devices_rounded),
-              title: Text('${widget.controller.peerCount} Gerät(e) online'),
-              subtitle: const Text('Peers werden im gleichen LAN automatisch über mDNS/Bonjour gefunden.'),
+              leading: const Icon(Icons.wifi_tethering_rounded),
+              title: Text('${controller.peerCount} Gerät(e) online'),
+              subtitle: Text(
+                '${controller.networkStatus}\n'
+                'Peers werden im gleichen LAN automatisch über Bonjour/mDNS gefunden.',
+              ),
+              isThreeLine: true,
             ),
+          ),
+          if (controller.lastError != null) ...[
+            const SizedBox(height: 10),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.error_outline_rounded),
+                title: const Text('Netzwerkfehler'),
+                subtitle: Text(controller.lastError!),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Text(
+            'Auf iPhone/iPad fragt HomeClip beim Start des P2P-Netzwerks ausdrücklich nach dem Zugriff auf das lokale Netzwerk. Die Berechtigung kann danach unter „Datenschutz & Sicherheit → Lokales Netzwerk“ geändert werden.',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
       ),

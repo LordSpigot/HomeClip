@@ -1,12 +1,23 @@
-# HomeClip – GitHub-only Build
+# HomeClip v0.2.0 – GitHub-only Build
 
-Du brauchst lokal **kein Flutter, kein Android Studio und kein Xcode**.
+Lokal brauchst du **kein Flutter, kein Android Studio und kein Xcode**.
 
-## Hochladen
+## Neu in v0.2.0
 
-Lade den **Inhalt dieses `HomeClip`-Ordners** in die Root deines GitHub-Repositories.
+- Gerätename wird automatisch erkannt:
+  - iOS: möglichst konkretes Modell, z. B. `iPhone 17 Pro`
+  - Android: Hersteller + Modell
+  - Windows: `Windows-PC · RECHNERNAME`
+- keine manuelle Gerätename-Eingabe im Setup mehr
+- iOS fordert den Zugriff auf das lokale Netzwerk beim Start des P2P-Netzwerks explizit an
+- GitHub prüft vor und nach dem iOS-Build, ob `NSLocalNetworkUsageDescription` und `_homeclip._tcp` wirklich in der App stecken
+- P2P-Netzwerkstatus in den Einstellungen
+- bevorzugter TCP-Port 45873 (mit automatischem Fallback)
+- doppelter Datei-Download-Request im P2P-Code entfernt
 
-In der Repo-Root müssen danach direkt diese Einträge sichtbar sein:
+## Repo-Inhalt
+
+Diese Dateien/Ordner gehören direkt in die Root des GitHub-Repositories:
 
 - `.github/workflows/build.yml`
 - `lib/`
@@ -14,21 +25,15 @@ In der Repo-Root müssen danach direkt diese Einträge sichtbar sein:
 - `pubspec.yaml`
 - `analysis_options.yaml`
 
-## Build starten
+## Build
 
-1. GitHub-Repository öffnen.
-2. `Actions` öffnen.
-3. Workflow `Build HomeClip` auswählen.
-4. `Run workflow` anklicken.
-5. Auf den gestarteten Run klicken.
-6. Wenn alle Jobs fertig sind, unten unter `Artifacts` herunterladen:
+1. Dateien ins Repository übernehmen.
+2. `Actions` → `Build HomeClip` → `Run workflow`.
+3. Artifacts herunterladen:
    - `HomeClip-Android`
    - `HomeClip-Windows`
    - `HomeClip-iOS-unsigned`
 
-Die GitHub-Runner installieren Flutter selbst und erzeugen auch die Android-/Windows-/iOS-Projektgerüste selbst.
+## iOS nach dem Update
 
-## Wichtig zu iOS
-
-`HomeClip-iOS-unsigned.ipa` ist absichtlich nicht signiert.
-Auf einem normalen iPhone muss eine IPA vor der Installation noch mit einer gültigen Signatur versehen werden.
+Da sich die Local-Network-Konfiguration geändert hat, die alte HomeClip-App auf dem iPhone am besten löschen und die neue IPA frisch installieren. Beim ersten Start bzw. beim Aktivieren des HomeClip-Netzwerks sollte iOS nach Zugriff auf das lokale Netzwerk fragen.

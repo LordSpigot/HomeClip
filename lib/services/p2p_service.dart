@@ -33,12 +33,19 @@ class P2PService {
   StreamSubscription<BonsoirDiscoveryEvent>? _discoverySub;
   Timer? _syncTimer;
   bool _syncing = false;
+  String status = 'Startet …';
   final Map<String, PeerEndpoint> _peers = {};
 
   List<PeerEndpoint> get peers => _peers.values.toList(growable: false);
 
   Future<void> start() async {
-    _server = await ServerSocket.bind(InternetAddress.anyIPv4, 0, shared: true);
+    status = 'Öffne P2P-Port …';
+    onChanged();
+    try {
+      _server = await ServerSocket.bind(InternetAddress.anyIPv4, 45873, shared: true);
+    } catch (_) {
+      _server = await ServerSocket.bind(InternetAddress.anyIPv4, 0, shared: true);
+    }
     _server!.listen(_handleSocket);
 
     final service = BonsoirService(
@@ -51,15 +58,21 @@ class P2PService {
         'device': settings.deviceId,
       },
     );
+    status = 'Veröffentliche Gerät über Bonjour …';
+    onChanged();
     _broadcast = BonsoirBroadcast(service: service);
     await _broadcast!.initialize();
     await _broadcast!.start();
 
+    status = 'Suche Geräte im lokalen Netzwerk …';
+    onChanged();
     _discovery = BonsoirDiscovery(type: serviceType);
     await _discovery!.initialize();
     _discoverySub = _discovery!.eventStream!.listen(_onDiscoveryEvent);
     await _discovery!.start();
 
+    status = 'Bonjour aktiv · TCP ${_server!.port}';
+    onChanged();
     _syncTimer = Timer.periodic(const Duration(seconds: 4), (_) => syncNow());
   }
 
@@ -97,6 +110,7 @@ class P2PService {
         host: host,
         port: service.port,
       );
+      status = 'Verbunden mit ${_peers.length} Gerät(en)';
       onChanged();
       unawaited(syncNow());
       return;
@@ -106,6 +120,9 @@ class P2PService {
       final deviceId = service.attributes['device'];
       if (deviceId != null) {
         _peers.remove(deviceId);
+        status = _peers.isEmpty
+            ? 'Bonjour aktiv · keine anderen Geräte gefunden'
+            : 'Verbunden mit ${_peers.length} Gerät(en)';
         onChanged();
       }
     }

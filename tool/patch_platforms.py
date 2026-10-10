@@ -3,88 +3,114 @@ import sys
 
 root = Path(sys.argv[1])
 
-# ---------------------------------------------------------
-# Android
-# ---------------------------------------------------------
-
-manifest = root / "android/app/src/main/AndroidManifest.xml"
-
+# Android ---------------------------------------------------------------------
+manifest = root / 'android/app/src/main/AndroidManifest.xml'
 if manifest.exists():
-    print(f"Patching Android: {manifest}")
-
-    text = manifest.read_text(encoding="utf-8")
-
-    permissions = """
+    text = manifest.read_text(encoding='utf-8')
+    permissions = '''
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />"""
-
-    if "CHANGE_WIFI_MULTICAST_STATE" not in text:
-        manifest_start = text.find("<manifest")
-
-        if manifest_start == -1:
-            raise RuntimeError("AndroidManifest.xml contains no <manifest> element.")
-
-        manifest_open_end = text.find(">", manifest_start)
-
-        if manifest_open_end == -1:
-            raise RuntimeError("Could not find end of <manifest> opening tag.")
-
-        insert_at = manifest_open_end + 1
-
-        text = (
-            text[:insert_at]
-            + permissions
-            + text[insert_at:]
-        )
-
-        manifest.write_text(text, encoding="utf-8")
-        print("Android network permissions added.")
-    else:
-        print("Android network permissions already present.")
-
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />'''
+    if 'CHANGE_WIFI_MULTICAST_STATE' not in text:
+        start = text.find('<manifest')
+        end = text.find('>', start)
+        if start < 0 or end < 0:
+            raise RuntimeError('AndroidManifest.xml enthält kein gültiges <manifest>-Element.')
+        text = text[:end + 1] + permissions + text[end + 1:]
+        manifest.write_text(text, encoding='utf-8')
+    print('Android network permissions: OK')
 else:
-    print("Android project not present - skipping Android patch.")
+    print('Android project not present - skipping Android patch.')
 
-
-# ---------------------------------------------------------
-# iOS
-# ---------------------------------------------------------
-
-plist = root / "ios/Runner/Info.plist"
-
+# iOS -------------------------------------------------------------------------
+plist = root / 'ios/Runner/Info.plist'
 if plist.exists():
-    print(f"Patching iOS: {plist}")
+    text = plist.read_text(encoding='utf-8')
+    fragment = '''
+\t<key>NSLocalNetworkUsageDescription</key>
+\t<string>HomeClip findet deine Geräte im Heimnetz und überträgt nur Inhalte, die du bewusst zu HomeClip hinzufügst.</string>
+\t<key>NSBonjourServices</key>
+\t<array>
+\t\t<string>_homeclip._tcp</string>
+\t</array>
+'''
+    if 'NSLocalNetworkUsageDescription' not in text or '_homeclip._tcp' not in text:
+        if '</dict>' not in text:
+            raise RuntimeError('Info.plist enthält kein abschließendes </dict>.')
+        # Remove partial HomeClip additions from earlier MVPs before inserting
+        # the complete block only when necessary is intentionally avoided: a
+        # generated Flutter project is clean on every CI run.
+        text = text.replace('</dict>', fragment + '</dict>', 1)
+        plist.write_text(text, encoding='utf-8')
+    print('iOS Local Network / Bonjour Info.plist: OK')
 
-    text = plist.read_text(encoding="utf-8")
+    app_delegate = root / 'ios/Runner/AppDelegate.swift'
+    if app_delegate.exists():
+        app_delegate.write_text('''import Flutter
+import Network
+import UIKit
 
-    fragment = """
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>HomeClip findet deine Geräte im Heimnetz und überträgt ausgewählte Einträge direkt zwischen ihnen.</string>
+@main
+@objc class AppDelegate: FlutterAppDelegate {
+  private var localNetworkBrowser: NWBrowser?
 
-    <key>NSBonjourServices</key>
-    <array>
-        <string>_homeclip._tcp</string>
-    </array>
-"""
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    GeneratedPluginRegistrant.register(with: self)
 
-    if "_homeclip._tcp" not in text:
-        if "</dict>" not in text:
-            raise RuntimeError("Info.plist contains no closing </dict> element.")
+    if let controller = window?.rootViewController as? FlutterViewController {
+      let channel = FlutterMethodChannel(
+        name: "homeclip/local_network",
+        binaryMessenger: controller.binaryMessenger
+      )
+      channel.setMethodCallHandler { [weak self] call, result in
+        guard call.method == "triggerLocalNetworkPrompt" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        self?.triggerLocalNetworkPrompt()
+        result(nil)
+      }
+    }
 
-        text = text.replace(
-            "</dict>",
-            fragment + "</dict>",
-            1,
-        )
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
 
-        plist.write_text(text, encoding="utf-8")
-        print("iOS local-network and Bonjour configuration added.")
-    else:
-        print("iOS Bonjour configuration already present.")
+  private func triggerLocalNetworkPrompt() {
+    localNetworkBrowser?.cancel()
 
+    let parameters = NWParameters.tcp
+    parameters.includePeerToPeer = true
+    let browser = NWBrowser(
+      for: .bonjour(type: "_homeclip._tcp", domain: nil),
+      using: parameters
+    )
+
+    browser.stateUpdateHandler = { [weak self] state in
+      switch state {
+      case .failed, .cancelled:
+        self?.localNetworkBrowser = nil
+      default:
+        break
+      }
+    }
+
+    browser.browseResultsChangedHandler = { _, _ in }
+    localNetworkBrowser = browser
+    browser.start(queue: .main)
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+      browser.cancel()
+      if self?.localNetworkBrowser === browser {
+        self?.localNetworkBrowser = nil
+      }
+    }
+  }
+}
+''', encoding='utf-8')
+        print('iOS explicit Local Network prompt bridge: OK')
 else:
-    print("iOS project not present - skipping iOS patch.")
-
-print("Platform patching completed.")
+    print('iOS project not present - skipping iOS patch.')
