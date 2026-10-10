@@ -1,84 +1,77 @@
-# HomeClip v0.4.0 – masterless P2P
+# HomeClip v0.5.0 – masterless P2P
 
 HomeClip ist eine private, bewusst manuell befüllte Heimnetz-Ablage für Text,
 Bilder, Videos und Dateien. Es gibt **keinen zentralen Server**, keinen Master und
 kein automatisches Mitschneiden der System-Zwischenablage.
 
-## Masterless-Synchronisierung
+## Neu in 0.5.0
 
-Jedes Gerät ist gleichberechtigt und hält einen eigenen lokalen Stand.
-Bei einer Verbindung tauschen beide Peers ihre Metadaten aus und mergen sie.
+**Netzwerk (Protokoll v5 – nicht kompatibel zu 0.4.x, alle Geräte aktualisieren):**
+
+- IP-Adressen stehen im DNS-SD-TXT-Eintrag; verbunden wird per IP statt über
+  `.local`-Namen (Android löst diese nicht zuverlässig auf). Adressen im selben
+  Subnetz werden bevorzugt, Hyper-V/WSL/VPN-Adapter zuletzt angeboten.
+- Gefundene Geräte, Direktziele und ein fehlgeschlagener DNS-SD-Start werden
+  automatisch mit Backoff erneut versucht (15 s … 5 min).
+- Abgleich pro Verbindung: Prüfsumme über alle `id → Revision`; nur bei
+  Unterschieden werden genau die fehlenden/neueren Einträge übertragen – in
+  beide Richtungen in einer Sitzung. Kein Sync-Pingpong mehr, keine 2-MB-Grenze.
+- Änderungen werden sofort an alle erreichbaren Geräte geschickt und von dort
+  weitergereicht, bis alle denselben Stand haben.
+- Dateien laufen in einer eigenen Warteschlange mit Fortschritt; Chunks werden
+  binär verschlüsselt (vorher doppelt base64). Größenprüfung nach Download.
+- iOS: TCP-Server und Bonjour werden nach längerem Hintergrund neu gestartet.
+- Klare Fehlermeldungen: falscher Schlüssel, veraltete Version, Firewall nur in
+  eine Richtung, iOS-Freigabe „Lokales Netzwerk“.
+
+**Design:** echtes OLED-Schwarz im Dunkelmodus (automatisch nach System),
+Karten mit farbiger Kante je Inhaltsart, neue Netzwerk-Übersicht mit
+Geräteliste, Status-Anzeige in der Titelleiste.
+
+Lokale Daten bleiben erhalten (in-place Update, gleiches Speicherformat).
+
+## Masterless-Synchronisierung
 
 - neue Einträge bekommen eine UUID + Hybrid Logical Clock (HLC)
 - die logisch neuere Revision gewinnt – nicht Windows, iPhone oder Android
 - Löschungen werden als **Tombstones** weitergegeben
-- ein später wieder online kommendes Gerät kann gelöschte Einträge daher nicht
-  versehentlich wiederherstellen
 - große Dateien bleiben dezentral; jeder Peer mit lokaler Kopie kann Quelle sein
 - Metadaten werden auf allen Peers gemerged, Payloads nur nach Größenregel oder
   manuell mit **Laden** übertragen
 
-## Geräteerkennung v0.4
+## Geräteerkennung
 
-HomeClip verwendet keine selbstgebauten UDP-Broadcasts und keinen Subnetz-Scan.
-Die Erkennung läuft über die nativen DNS-SD/Bonjour/NSD-Schnittstellen des
-Betriebssystems mit dem Diensttyp:
-
-`_homeclip._tcp`
-
-Danach läuft der verschlüsselte HomeClip-Handshake und Sync über TCP **45873**.
-Eine direkte Verbindung per `192.168.x.x:45873` bleibt als Fallback verfügbar.
+DNS-SD/Bonjour/NSD des Betriebssystems, Diensttyp `_homeclip._tcp`, danach
+verschlüsselter Sync über TCP **45873** (AES-256-GCM, Schlüssel aus dem
+gemeinsamen Netzwerkschlüssel). Kein UDP-Broadcast, kein Subnetz-Scan.
+Direktverbindung per `192.168.x.x:45873` bleibt als Fallback und wird gemerkt.
 
 ## GitHub Actions – Kostenbremse
 
-Der Workflow startet ausschließlich manuell. Beim Klick auf **Run workflow** gibt
-es die Auswahl:
+Der Workflow startet ausschließlich manuell (**Run workflow**):
 
-- `preflight` – Standard und günstig; baut noch keine App
-- `android`
-- `windows`
-- `ios`
-- `all`
+- `preflight` – Standard und günstig; `pub get`, `flutter analyze`,
+  `flutter test` (inkl. TCP-Loopback-Sync zweier Peers), Patch-Prüfung
+- `android`, `windows`, `ios` – einzelne Plattform
+- `all` – sequenziell: Preflight → Android → Windows → iOS
 
-Empfohlen:
+Empfohlen: zuerst **preflight**, nur wenn grün **all**.
 
-1. zuerst **preflight** ausführen
-2. nur wenn dieser grün ist, **all** oder die gewünschte Plattform starten
-
-Bei `all` läuft die Kette absichtlich sequenziell:
-
-1. Preflight / Ubuntu: `pub get`, `flutter analyze`, `flutter test` (inkl. verschlüsseltem TCP-Loopback), Patch-Prüfung
-2. Android – nur wenn Preflight grün ist
-3. Windows – nur wenn Android grün ist
-4. iOS/macOS – erst ganz zuletzt, wenn Windows ebenfalls grün ist
-
-Flutter ist auf **3.47.7** gepinnt und alle direkten Dart-Abhängigkeiten sind
-exakt festgelegt. Der Preflight erzeugt `pubspec.lock`; die Plattformjobs nutzen
-dieselbe Lock-Datei.
+Flutter ist auf **3.47.7** gepinnt, alle direkten Abhängigkeiten exakt
+festgelegt; die Plattformjobs nutzen die `pubspec.lock` aus dem Preflight.
 
 ## Android
 
-Der private Build bleibt auf `targetSdk 36`. Für DNS-SD werden die nativen
-Android-NSD-Berechtigungen inklusive `CHANGE_WIFI_MULTICAST_STATE` gesetzt.
+`targetSdk 36`; native NSD-Berechtigungen inkl. `CHANGE_WIFI_MULTICAST_STATE`.
 
 ## Windows 11
 
-Das Heim-WLAN sollte als **Privat** eingestuft sein. HomeClip lauscht auf TCP
-45873. Bei einer Firewall-Abfrage HomeClip für private Netzwerke zulassen.
-DNS-SD verwendet die native Windows-Unterstützung des `nsd`-Plugins.
+WLAN als **Privat** einstufen. HomeClip lauscht auf TCP 45873; bei der
+Firewall-Abfrage für private Netzwerke zulassen. Die Netzwerk-Seite zeigt an,
+wenn ein Gerät nur in eine Richtung erreichbar ist.
 
 ## iPhone / iPad
 
-Der Build schreibt automatisch:
-
-- `NSLocalNetworkUsageDescription`
-- `NSBonjourServices` mit `_homeclip._tcp`
-
-in `Info.plist`. Die Discovery startet erst nach dem ersten sichtbaren App-Frame.
-Die erzeugte IPA ist weiterhin absichtlich **unsigniert**.
-
-## Update von v0.3
-
-Die lokale Datenbank wird beim Lesen migriert: ältere Einträge ohne HLC-Felder
-bekommen deterministische Legacy-HLC-Werte aus ihrem bisherigen Zeitstempel.
-Bestehende Inhalte müssen daher nicht gelöscht werden.
+Der Build schreibt `NSLocalNetworkUsageDescription` und `NSBonjourServices`
+(`_homeclip._tcp`) in die `Info.plist`. Die Discovery startet erst nach dem
+ersten sichtbaren Frame. Die IPA ist absichtlich **unsigniert**.

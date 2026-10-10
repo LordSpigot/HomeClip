@@ -2,10 +2,13 @@ import 'dart:io';
 
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/clip_item.dart';
 import '../services/app_controller.dart';
+import '../theme/app_theme.dart';
+import 'ui.dart';
 
 class ClipCard extends StatelessWidget {
   const ClipCard({super.key, required this.item, required this.controller});
@@ -13,127 +16,241 @@ class ClipCard extends StatelessWidget {
   final ClipItem item;
   final AppController controller;
 
-  String _size(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
-    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
-  }
-
   IconData get _icon => switch (item.kind) {
         ClipKind.text => Icons.notes_rounded,
-        ClipKind.image => Icons.image_rounded,
-        ClipKind.video => Icons.movie_rounded,
-        ClipKind.file => Icons.insert_drive_file_rounded,
+        ClipKind.image => Icons.image_outlined,
+        ClipKind.video => Icons.movie_outlined,
+        ClipKind.file => Icons.insert_drive_file_outlined,
       };
+
+  void _toast(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _copy(BuildContext context) async {
+    await controller.copyText(item);
+    await HapticFeedback.selectionClick();
+    if (context.mounted) _toast(context, 'Kopiert');
+  }
+
+  Future<void> _share(String path) => SharePlus.instance.share(
+        ShareParams(files: [XFile(path)], text: item.fileName),
+      );
+
+  Future<void> _download(BuildContext context) async {
+    try {
+      await controller.downloadItem(item);
+    } catch (e) {
+      if (context.mounted) _toast(context, AppController.describeError(e));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    final kindColor = palette.kind(item.kind);
     final path = controller.storage.payloadPath(item);
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final origin = controller.originLabel(item);
+    final hasImage = item.kind == ClipKind.image &&
+        path != null &&
+        File(path).existsSync();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+      child: Panel(
+        accent: kindColor,
+        padding: EdgeInsets.zero,
+        child: InkWell(
+          onTap: item.isText
+              ? () => _copy(context)
+              : (item.hasLocalPayload && path != null ? () => _share(path) : null),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 6, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(_icon),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    item.isText ? _preview(item.text ?? '') : (item.fileName ?? 'Datei'),
-                    style: Theme.of(context).textTheme.titleMedium,
-                    maxLines: item.isText ? 4 : 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  onSelected: (value) async {
-                    if (value == 'delete') await controller.deleteItem(item);
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'delete', child: Text('Löschen')),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(_icon, size: 20, color: kindColor),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: item.isText
+                          ? Text(
+                              _preview(item.text ?? ''),
+                              style: theme.textTheme.bodyLarge?.copyWith(height: 1.4),
+                              maxLines: 6,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.fileName ?? 'Datei',
+                                  style: theme.textTheme.titleMedium,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  formatBytes(item.sizeBytes),
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                    ),
+                    _menu(context, path),
                   ],
                 ),
-              ],
-            ),
-            if (!item.isText) ...[
-              const SizedBox(height: 8),
-              Text('${_size(item.sizeBytes)}${item.mimeType == null ? '' : ' · ${item.mimeType}'}'),
-              if (item.kind == ClipKind.image && path != null && File(path).existsSync()) ...[
+                if (hasImage) ...[
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 32, right: 10),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 280),
+                        child: Image.file(
+                          File(path!),
+                          fit: BoxFit.cover,
+                          width: double.infinity,
+                          cacheWidth: 1200,
+                          gaplessPlayback: true,
+                          errorBuilder: (context, error, stackTrace) =>
+                              const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 260),
-                    child: Image.file(File(path), fit: BoxFit.contain),
-                  ),
-                ),
-              ],
-            ],
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Text(
-                  _when(item.createdAt.toLocal()),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const Spacer(),
-                if (item.isText)
-                  FilledButton.tonalIcon(
-                    onPressed: () async {
-                      await controller.copyText(item);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('In die Zwischenablage kopiert')),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.copy_rounded),
-                    label: const Text('Kopieren'),
-                  )
-                else if (!item.hasLocalPayload)
-                  FilledButton.tonalIcon(
-                    onPressed: () async {
-                      try {
-                        await controller.downloadItem(item);
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                        }
-                      }
-                    },
-                    icon: const Icon(Icons.download_rounded),
-                    label: const Text('Laden'),
-                  )
-                else
-                  FilledButton.tonalIcon(
-                    onPressed: path == null
-                        ? null
-                        : () => SharePlus.instance.share(
-                              ShareParams(files: [XFile(path)], text: item.fileName),
+                Padding(
+                  padding: const EdgeInsets.only(left: 32, right: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              clockLabel(item.createdAt.toLocal()),
+                              style: theme.textTheme.bodySmall,
                             ),
-                    icon: const Icon(Icons.ios_share_rounded),
-                    label: const Text('Teilen'),
+                            if (origin != null)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.devices_other_rounded,
+                                    size: 13,
+                                    color: palette.muted,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(origin, style: theme.textTheme.bodySmall),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                      _action(context, path),
+                    ],
                   ),
+                ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  String _preview(String text) => text.length <= 280 ? text : '${text.substring(0, 280)}…';
-
-  String _when(DateTime dt) {
-    final now = DateTime.now();
-    final sameDay = dt.year == now.year && dt.month == now.month && dt.day == now.day;
-    final hh = dt.hour.toString().padLeft(2, '0');
-    final mm = dt.minute.toString().padLeft(2, '0');
-    if (sameDay) return 'Heute · $hh:$mm';
-    return '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year} · $hh:$mm';
+  Widget _action(BuildContext context, String? path) {
+    if (item.isText) {
+      return TextButton.icon(
+        onPressed: () => _copy(context),
+        icon: const Icon(Icons.copy_rounded, size: 18),
+        label: const Text('Kopieren'),
+      );
+    }
+    if (controller.isDownloading(item)) {
+      final progress = controller.downloadProgress(item);
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                value: progress == null || progress <= 0 ? null : progress,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              progress == null || progress <= 0
+                  ? 'Lädt …'
+                  : '${(progress * 100).round()} %',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ],
+        ),
+      );
+    }
+    if (!item.hasLocalPayload) {
+      return TextButton.icon(
+        onPressed: () => _download(context),
+        icon: const Icon(Icons.download_rounded, size: 18),
+        label: const Text('Laden'),
+      );
+    }
+    return TextButton.icon(
+      onPressed: path == null ? null : () => _share(path),
+      icon: const Icon(Icons.ios_share_rounded, size: 18),
+      label: const Text('Teilen'),
+    );
   }
+
+  Widget _menu(BuildContext context, String? path) {
+    return PopupMenuButton<String>(
+      tooltip: 'Mehr',
+      icon: Icon(Icons.more_horiz_rounded, color: HomeClipPalette.of(context).muted),
+      onSelected: (value) async {
+        switch (value) {
+          case 'copy':
+            await _copy(context);
+          case 'share':
+            if (path != null) await _share(path);
+          case 'delete':
+            await controller.deleteItem(item);
+            if (context.mounted) _toast(context, 'Auf allen Geräten gelöscht');
+        }
+      },
+      itemBuilder: (context) => [
+        if (item.isText)
+          const PopupMenuItem(value: 'copy', child: Text('Kopieren')),
+        if (!item.isText && item.hasLocalPayload && path != null)
+          const PopupMenuItem(value: 'share', child: Text('Teilen')),
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            'Löschen',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _preview(String text) =>
+      text.length <= 600 ? text : '${text.substring(0, 600)}…';
 }

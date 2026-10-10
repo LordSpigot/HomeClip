@@ -13,9 +13,16 @@ class StorageService {
   Directory? _payloadDir;
   File? _indexFile;
   final Map<String, ClipItem> _items = {};
+  Future<void> _saveChain = Future<void>.value();
 
-  Future<void> initialize() async {
-    final base = await getApplicationSupportDirectory();
+  /// Increases on every change. Used to cache the sync digest.
+  int version = 0;
+
+  static final RegExp _safeExtension = RegExp(r'^\.[A-Za-z0-9]{1,12}$');
+  static final RegExp _unsafeIdChars = RegExp(r'[^A-Za-z0-9-]');
+
+  Future<void> initialize({Directory? baseDirectory}) async {
+    final base = baseDirectory ?? await getApplicationSupportDirectory();
     _root = Directory(p.join(base.path, 'homeclip'));
     _payloadDir = Directory(p.join(_root!.path, 'payloads'));
     _indexFile = File(p.join(_root!.path, 'index.json'));
@@ -62,6 +69,14 @@ class StorageService {
   String? payloadPath(ClipItem item) {
     if (item.localFileName == null) return null;
     return p.join(_payloadDir!.path, item.localFileName!);
+  }
+
+  /// Local payload file name. Ids and extensions come from other peers, so
+  /// they are sanitised to keep every payload inside the payload folder.
+  String _localNameFor(ClipItem item, [String? sourcePath]) {
+    final id = item.id.replaceAll(_unsafeIdChars, '_');
+    final ext = p.extension(item.fileName ?? sourcePath ?? '');
+    return '$id${_safeExtension.hasMatch(ext) ? ext : '.bin'}';
   }
 
   Future<void> upsertLocal(ClipItem item) async {
@@ -123,8 +138,7 @@ class StorageService {
   }
 
   Future<ClipItem> importFile(ClipItem metadata, String sourcePath) async {
-    final ext = p.extension(metadata.fileName ?? sourcePath);
-    final localName = '${metadata.id}${ext.isEmpty ? '.bin' : ext}';
+    final localName = _localNameFor(metadata, sourcePath);
     final destination = File(p.join(_payloadDir!.path, localName));
     await File(sourcePath).copy(destination.path);
     final item = metadata.copyWith(localFileName: localName);
@@ -133,22 +147,29 @@ class StorageService {
     return item;
   }
 
+  /// Streams a downloaded payload to disk. Returns null when the item was
+  /// deleted or replaced meanwhile. On stream errors the partial file is
+  /// removed and the error is rethrown.
   Future<ClipItem?> writePayload(
     ClipItem metadata,
     Stream<List<int>> chunks,
   ) async {
-    final ext = p.extension(metadata.fileName ?? '');
-    final localName = '${metadata.id}${ext.isEmpty ? '.bin' : ext}';
+    final localName = _localNameFor(metadata);
     final destination = File(p.join(_payloadDir!.path, localName));
     final temp = File('${destination.path}.part');
     final sink = temp.openWrite();
     try {
-      await for (final chunk in chunks) {
-        sink.add(chunk);
-      }
+      await sink.addStream(chunks);
       await sink.flush();
-    } finally {
       await sink.close();
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      try {
+        if (await temp.exists()) await temp.delete();
+      } catch (_) {}
+      rethrow;
     }
 
     final current = _items[metadata.id];
@@ -187,7 +208,16 @@ class StorageService {
     if (await file.exists()) await file.delete();
   }
 
-  Future<void> _saveIndex() async {
+  /// Saves are serialised: several sync sessions may merge at the same time
+  /// and must not write the same temp file concurrently.
+  Future<void> _saveIndex() {
+    version++;
+    final next = _saveChain.then((_) => _writeIndex());
+    _saveChain = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  Future<void> _writeIndex() async {
     final json = jsonEncode(_items.values.map((e) => e.toJson()).toList());
     final temp = File('${_indexFile!.path}.tmp');
     await temp.writeAsString(json, flush: true);

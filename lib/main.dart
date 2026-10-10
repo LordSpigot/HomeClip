@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'screens/home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/app_controller.dart';
 import 'services/settings_service.dart';
+import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,6 +30,9 @@ class HomeClipApp extends StatefulWidget {
 
 class _HomeClipAppState extends State<HomeClipApp>
     with WidgetsBindingObserver {
+  final ThemeData _lightTheme = AppTheme.light();
+  final ThemeData _darkTheme = AppTheme.dark();
+
   @override
   void initState() {
     super.initState();
@@ -42,8 +47,15 @@ class _HomeClipAppState extends State<HomeClipApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(widget.controller.resumeNetworking());
+    switch (state) {
+      case AppLifecycleState.resumed:
+        unawaited(widget.controller.resumeNetworking());
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        widget.controller.appBackgrounded();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
     }
   }
 
@@ -56,15 +68,11 @@ class _HomeClipAppState extends State<HomeClipApp>
           debugShowCheckedModeBanner: false,
           title: 'HomeClip',
           themeMode: widget.controller.themeMode,
-          theme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: Colors.indigo,
-            brightness: Brightness.light,
-          ),
-          darkTheme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: Colors.indigo,
-            brightness: Brightness.dark,
+          theme: _lightTheme,
+          darkTheme: _darkTheme,
+          builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+            value: AppTheme.overlayFor(Theme.of(context).brightness),
+            child: child ?? const SizedBox.shrink(),
           ),
           home: widget.controller.settings == null
               ? SetupScreen(controller: widget.controller)

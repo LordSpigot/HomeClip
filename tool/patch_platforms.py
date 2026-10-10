@@ -1,4 +1,4 @@
-"""Patch fresh `flutter create` output for HomeClip v0.4.
+"""Patch fresh `flutter create` output for HomeClip.
 
 HomeClip uses the native platform DNS-SD/Bonjour APIs through package:nsd
 for peer discovery and TCP 45873 for encrypted masterless synchronization.
