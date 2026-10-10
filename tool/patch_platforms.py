@@ -38,93 +38,12 @@ if plist.exists():
     if '_homeclip._tcp' not in services:
         services.append('_homeclip._tcp')
     settings['NSBonjourServices'] = services
-    # Flutter 3.41+ and iOS 27 use UIScene. The previous custom AppDelegate
-    # prevented the automatic Flutter migration from being dependable.
-    settings['UIApplicationSceneManifest'] = {
-        'UIApplicationSupportsMultipleScenes': False,
-        'UISceneConfigurations': {
-            'UIWindowSceneSessionRoleApplication': [{
-                'UISceneClassName': 'UIWindowScene',
-                'UISceneDelegateClassName': 'FlutterSceneDelegate',
-                'UISceneConfigurationName': 'flutter',
-                'UISceneStoryboardFile': 'Main',
-            }],
-        },
-    }
     with plist.open('wb') as stream:
         plistlib.dump(settings, stream)
-
-    app_delegate = root / 'ios/Runner/AppDelegate.swift'
-    if not app_delegate.exists():
-        raise RuntimeError('iOS Runner/AppDelegate.swift not found')
-    app_delegate.write_text(r'''import Flutter
-import Network
-import UIKit
-
-@main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
-  private var localNetworkBrowser: NWBrowser?
-  private var localNetworkState = "Noch nicht geprüft"
-  private var localNetworkChannel: FlutterMethodChannel?
-
-  override func application(
-    _ application: UIApplication,
-    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-  ) -> Bool {
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
-  }
-
-  // As of Flutter 3.41, window?.rootViewController is not usable at launch.
-  // Register all plugins + channel with the implicit engine instead.
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    let channel = FlutterMethodChannel(
-      name: "homeclip/local_network",
-      binaryMessenger: engineBridge.applicationRegistrar.messenger()
-    )
-    localNetworkChannel = channel
-    channel.setMethodCallHandler { [weak self] call, result in
-      switch call.method {
-      case "triggerLocalNetworkPrompt":
-        self?.triggerLocalNetworkPrompt()
-        result(self?.localNetworkState ?? "Bridge nicht verfügbar")
-      case "getLocalNetworkDiagnostic":
-        result(self?.localNetworkState ?? "Bridge nicht verfügbar")
-      default:
-        result(FlutterMethodNotImplemented)
-      }
-    }
-  }
-
-  private func triggerLocalNetworkPrompt() {
-    localNetworkBrowser?.cancel()
-    localNetworkState = "Bonjour-Berechtigung wird angefordert …"
-    let browser = NWBrowser(
-      for: .bonjour(type: "_homeclip._tcp", domain: nil),
-      using: NWParameters.tcp
-    )
-    browser.stateUpdateHandler = { [weak self] state in
-      // This handler already runs on .main (see browser.start below).
-      switch state {
-      case .ready:
-        self?.localNetworkState = "Bonjour bereit (Netzwerkzugriff möglich)"
-      case .waiting(let error):
-        self?.localNetworkState = "Bonjour wartet: \(error)"
-      case .failed(let error):
-        self?.localNetworkState = "Bonjour fehlgeschlagen: \(error)"
-      case .cancelled:
-        break
-      default:
-        self?.localNetworkState = "Bonjour: \(state)"
-      }
-    }
-    browser.browseResultsChangedHandler = { _, _ in }
-    localNetworkBrowser = browser
-    browser.start(queue: .main)
-  }
-}
-''', encoding='utf-8')
-    print('iOS: UIScene/implicit engine + native Local Network diagnostic configured')
+    # Do not replace AppDelegate. Flutter 3.41+ owns the UIScene migration and
+    # HomeClip no longer needs a custom native permission channel. Bonjour and
+    # direct TCP operations themselves trigger Local Network privacy on iOS.
+    print('iOS: Local Network + Bonjour declarations configured')
 
 if not manifest.exists() and not plist.exists():
     print('No Android/iOS platform in this job: nothing to patch')

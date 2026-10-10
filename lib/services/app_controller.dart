@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,7 +9,6 @@ import 'package:uuid/uuid.dart';
 
 import '../models/clip_item.dart';
 import 'device_identity_service.dart';
-import 'local_network_permission_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
@@ -17,71 +17,33 @@ class AppController extends ChangeNotifier {
   AppController(
     this.settingsService, {
     DeviceIdentityService? deviceIdentityService,
-    LocalNetworkPermissionService? localNetworkPermissionService,
-  })  : deviceIdentityService =
-            deviceIdentityService ?? DeviceIdentityService(),
-        localNetworkPermissionService =
-            localNetworkPermissionService ?? LocalNetworkPermissionService();
+  }) : deviceIdentityService =
+            deviceIdentityService ?? DeviceIdentityService();
 
   final SettingsService settingsService;
   final DeviceIdentityService deviceIdentityService;
-  final LocalNetworkPermissionService localNetworkPermissionService;
   final StorageService storage = StorageService();
 
   AppSettings? settings;
   P2PService? p2p;
   bool initialized = false;
+  bool networkStarting = false;
   String? lastError;
   String detectedDeviceName = 'HomeClip-Gerät';
-  String iosNetworkDiagnostic = 'Noch nicht geprüft';
   String? lastManualConnection;
-  String get discoveryDiagnostic => p2p?.diagnosticSummary ?? 'Netzwerk nicht gestartet';
+
+  String get discoveryDiagnostic =>
+      p2p?.diagnosticSummary ?? 'Netzwerk noch nicht gestartet';
   List<String> get localEndpoints =>
       p2p == null || p2p!.localPort == 0
           ? const []
-          : p2p!.localAddresses.map((ip) => '$ip:${p2p!.localPort}').toList();
-
-  Future<String> requestLocalNetworkAccess() async {
-    iosNetworkDiagnostic = await localNetworkPermissionService.triggerIfNeeded();
-    notifyListeners();
-    await Future<void>.delayed(const Duration(milliseconds: 850));
-    iosNetworkDiagnostic = await localNetworkPermissionService.diagnostic();
-    notifyListeners();
-    return iosNetworkDiagnostic;
-  }
-
-  Future<String> connectManual(String address) async {
-    if (p2p == null) throw StateError('P2P-Netzwerk ist noch nicht gestartet.');
-    try {
-      final message = await p2p!.connectDirect(address);
-      final endpoint = address.trim().replaceFirst(RegExp(r'^homeclip://'), '');
-      await settingsService.saveManualEndpoint(
-        endpoint.contains(':') ? endpoint : '$endpoint:45873',
-      );
-      lastManualConnection = message;
-      notifyListeners();
-      return message;
-    } catch (e) {
-      lastManualConnection = '$e';
-      notifyListeners();
-      rethrow;
-    }
-  }
-
-  Future<void> retryDiscovery() async {
-    await _startP2P();
-    notifyListeners();
-  }
-
-  Future<void> refreshLocalNetworkDiagnostic() async {
-    iosNetworkDiagnostic = await localNetworkPermissionService.diagnostic();
-    notifyListeners();
-  }
-
-
+          : p2p!.localAddresses
+              .map((ip) => '$ip:${p2p!.localPort}')
+              .toList();
   List<ClipItem> get items => storage.visibleItems;
   int get peerCount => p2p?.peers.length ?? 0;
-  String get networkStatus => p2p?.status ?? 'Nicht gestartet';
+  String get networkStatus => p2p?.status ?? 'Noch nicht gestartet';
+  bool get scanning => p2p?.scanning ?? false;
 
   ThemeMode get themeMode => switch (settings?.themeMode) {
         'light' => ThemeMode.light,
@@ -94,17 +56,29 @@ class AppController extends ChangeNotifier {
     detectedDeviceName = await deviceIdentityService.detectName();
     settings = await settingsService.load();
 
-    if (settings != null) {
-      // v0.2 migration: device names are now owned by automatic detection.
-      if (settings!.deviceName != detectedDeviceName) {
-        settings = settings!.copyWith(deviceName: detectedDeviceName);
-        await settingsService.save(settings!);
-      }
-      await _startP2P();
+    if (settings != null && settings!.deviceName != detectedDeviceName) {
+      settings = settings!.copyWith(deviceName: detectedDeviceName);
+      await settingsService.save(settings!);
     }
 
+    // Important on iOS: do NOT perform local-network operations before the
+    // Flutter UI is visible. Apple may deny an undetermined Local Network
+    // request while the app is not active without presenting the permission
+    // alert. main.dart starts networking after the first rendered frame.
     initialized = true;
     notifyListeners();
+  }
+
+  Future<void> startNetworkingAfterUi() async {
+    if (settings == null || p2p != null || networkStarting) return;
+    networkStarting = true;
+    notifyListeners();
+    try {
+      await _startP2P();
+    } finally {
+      networkStarting = false;
+      notifyListeners();
+    }
   }
 
   Future<void> configureNetwork({required String key}) async {
@@ -113,7 +87,9 @@ class AppController extends ChangeNotifier {
       networkKey: key,
       deviceName: detectedDeviceName,
     );
-    await _startP2P();
+    // This is user initiated while the app is foregrounded, so it is also a
+    // good moment for iOS to present Local Network privacy.
+    await startNetworkingAfterUi();
     notifyListeners();
   }
 
@@ -122,26 +98,66 @@ class AppController extends ChangeNotifier {
     detectedDeviceName = await deviceIdentityService.detectName();
     settings = settings!.copyWith(deviceName: detectedDeviceName);
     await settingsService.save(settings!);
-    await _startP2P();
+    // Avoid restarting Bonjour here. The new name is used after the next app
+    // start and this keeps Windows from blocking on Bonjour shutdown.
     notifyListeners();
   }
 
   Future<void> _startP2P() async {
-    if (settings == null) return;
-    await p2p?.stop();
-    iosNetworkDiagnostic = await localNetworkPermissionService.triggerIfNeeded();
-    p2p = P2PService(
+    if (settings == null || p2p != null) return;
+    final service = P2PService(
       settings: settings!,
       storage: storage,
       onChanged: notifyListeners,
     );
+    p2p = service;
     try {
-      p2p!.seedManualTargets(await settingsService.loadManualEndpoints());
-      await p2p!.start();
-      iosNetworkDiagnostic = await localNetworkPermissionService.diagnostic();
+      service.seedManualTargets(await settingsService.loadManualEndpoints());
+      await service.start();
       lastError = null;
     } catch (e) {
       lastError = 'P2P konnte nicht gestartet werden: $e';
+      p2p = null;
+    }
+    notifyListeners();
+  }
+
+  Future<String> scanLocalNetwork() async {
+    if (p2p == null) {
+      await startNetworkingAfterUi();
+    }
+    if (p2p == null) {
+      throw StateError(lastError ?? 'P2P-Netzwerk konnte nicht gestartet werden.');
+    }
+    try {
+      return await p2p!.scanLan().timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      throw StateError('LAN-Suche nach 10 Sekunden abgebrochen.');
+    }
+  }
+
+  Future<String> connectManual(String address) async {
+    if (p2p == null) {
+      await startNetworkingAfterUi();
+    }
+    if (p2p == null) {
+      throw StateError('P2P-Netzwerk ist noch nicht gestartet.');
+    }
+    try {
+      final message = await p2p!.connectDirect(address);
+      final endpoint = address.trim().replaceFirst(RegExp(r'^homeclip://'), '');
+      await settingsService.saveManualEndpoint(
+        endpoint.contains(':')
+            ? endpoint
+            : '$endpoint:${P2PService.fixedPort}',
+      );
+      lastManualConnection = message;
+      notifyListeners();
+      return message;
+    } catch (e) {
+      lastManualConnection = '$e';
+      notifyListeners();
+      rethrow;
     }
   }
 
@@ -245,7 +261,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
-    p2p?.stop();
+    unawaited(p2p?.stop());
     super.dispose();
   }
 }

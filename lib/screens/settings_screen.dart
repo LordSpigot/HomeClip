@@ -106,7 +106,7 @@ class SettingsScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.cable_rounded),
               title: const Text('Netzwerkdiagnose & direkte Verbindung'),
-              subtitle: const Text('IP-Adressen, Bonjour-Fehler und iOS-Berechtigung prüfen'),
+              subtitle: const Text('LAN-Scan, IP-Adressen und Verbindungsfehler prüfen'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => NetworkDiagnosticsScreen(controller: controller),
@@ -125,7 +125,7 @@ class SettingsScreen extends StatelessWidget {
           ],
           const SizedBox(height: 10),
           Text(
-            'Auf iPhone/iPad fragt HomeClip beim Start des P2P-Netzwerks ausdrücklich nach dem Zugriff auf das lokale Netzwerk. Die Berechtigung kann danach unter „Datenschutz & Sicherheit → Lokales Netzwerk“ geändert werden.',
+            'Auf iPhone/iPad startet HomeClip den Netzwerkzugriff erst nach dem ersten sichtbaren App-Frame. Zusätzlich kann unter Netzwerkdiagnose ein direkter LAN-Scan gestartet werden, der die iOS-Freigabe auslöst.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

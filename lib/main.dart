@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'screens/home_screen.dart';
@@ -10,6 +12,13 @@ Future<void> main() async {
   final controller = AppController(SettingsService());
   await controller.initialize();
   runApp(HomeClipApp(controller: controller));
+
+  // iOS Local Network privacy must be triggered while the app is foregrounded.
+  // Waiting until the first frame also prevents Bonjour startup from delaying
+  // or interfering with application launch.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(controller.startNetworkingAfterUi());
+  });
 }
 
 class HomeClipApp extends StatelessWidget {

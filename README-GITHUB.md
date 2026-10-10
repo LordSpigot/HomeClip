@@ -1,51 +1,44 @@
-# HomeClip v0.2.1 — GitHub-only Build + Netzwerkdiagnose
+# HomeClip v0.2.2 – GitHub-only Build
 
-Du brauchst lokal weder Flutter, Android Studio noch einen Mac. Die CI erzeugt die nativen Projekte und baut Android, Windows und **iOS unsigniert**.
+HomeClip ist eine private P2P-Ablage für Text, Bilder, Videos und Dateien im Heimnetz.
+Es wird nur synchronisiert, was du bewusst in HomeClip hinzufügst.
 
-## Upgrade
+## v0.2.2 Netzwerk-Fix
 
-1. Bestehendes privates GitHub-Repository `HomeClip` öffnen.
-2. Die Inhalte dieses `HomeClip`-Ordners in die Repo-Root übernehmen (mit gleicher Verzeichnisstruktur). Bei bereits angepassten Dateien Änderungen vergleichen, nicht blind überschreiben.
-3. **Neuen Commit** erstellen.
-4. `Actions → Build HomeClip → Run workflow` auf `main` starten (nicht alten Run erneut starten).
-5. Unter `Artifacts` die neuen Builds herunterladen und auf beiden Geräten aktualisieren.
+- P2P startet auf iOS erst nach dem ersten sichtbaren Flutter-Frame.
+- Bonjour/mDNS bleibt aktiv, ist aber nicht mehr die einzige Discovery-Methode.
+- Zusätzlicher direkter TCP-LAN-Scan auf Port 45873 ohne Multicast/Broadcast.
+- Der LAN-Scan läuft asynchron und mit kurzen Timeouts.
+- Die Windows-Netzwerkdiagnose startet Bonjour nicht mehr komplett neu und kann dadurch nicht mehr auf einem hängenden Bonjour-Stop warten.
+- Fester HomeClip-Port 45873 für zuverlässige direkte Discovery.
+- iOS behält `NSLocalNetworkUsageDescription` und `_homeclip._tcp` in `NSBonjourServices`, nutzt aber keinen benutzerdefinierten AppDelegate/MethodChannel mehr.
 
-## Neu in 0.2.1
+## Lokal muss nichts installiert werden
 
-- iOS: Flutter 3.41+ `UIScene`-Lifecycle und `FlutterImplicitEngineDelegate`; MethodChannel wird nicht mehr über das beim Start möglicherweise fehlende `window.rootViewController` registriert.
-- iOS: native Bonjour-Anforderung und lesbarer Status (`bereit`, `wartet`, `fehlgeschlagen`, `Channel fehlt`).
-- iOS CI: prüft die **gebauten** `Info.plist`-Einträge und `UIScene`-Konfiguration.
-- Alle Geräte: `Einstellungen → Netzwerkdiagnose & direkte Verbindung` zeigt IP-Adresse und TCP-Port.
-- Alle Geräte: direkter, verschlüsselter HomeClip-Handshake über private IPv4 + Port (`192.168.178.20:45873`) als Bonjour-Fallback.
-- Direktverbindungen werden lokal gespeichert und erneut versucht, sobald das Ziel erreichbar ist.
-- Bonjour-Fehler und Ereigniszähler statt stillschweigend `0 Geräte`.
-- Nur **manuell hinzugefügte** Texte und Dateien werden synchronisiert; keine Clipboard-Überwachung.
+Du brauchst lokal weder Flutter noch Android Studio noch Xcode.
 
-## Praktischer Test
+Repo-Root:
 
-1. iOS- und Windows-App im Vordergrund öffnen.
-2. Auf **beiden** `Einstellungen → Netzwerkdiagnose` öffnen.
-3. Auf iOS `LAN-Berechtigung prüfen & Suche neu starten` drücken und die iOS-Abfrage erlauben.
-4. Auf Windows die in `Eigene LAN-Adressen` angezeigte Adresse (z. B. `192.168.178.20:45873`) kopieren und auf dem iPhone bei `Direktverbindung` eintragen.
-5. `Direkt verbinden` drücken. Bei Erfolg sollte `1 Gerät online` und ein normaler HomeClip-Sync erscheinen.
-6. Falls Windows die iPhone-App finden soll, dieselbe Verbindung in Gegenrichtung mit der iPhone-LAN-Adresse durchführen.
+- `.github/workflows/build.yml`
+- `lib/`
+- `tool/patch_platforms.py`
+- `pubspec.yaml`
+- `analysis_options.yaml`
 
-## Fehlerauswertung
+## Build
 
-- `iOS-Channel nicht registriert`: falsches/älteres Build installiert, oder neue `UIScene`-AppDelegate-Registrierung wurde nicht mitgebaut.
-- `Bonjour wartet` mit PolicyDenied oder NoAuth: Local-Network-Berechtigung fehlt/ist blockiert.
-- `TCP ... nicht erreichbar`: falsche IP, Firewall auf Windows, Gast-WLAN/AP-Isolation, VPN oder Client gerade nicht aktiv.
-- `Handshake ... fehlgeschlagen`: Apps erreichen sich möglicherweise, aber Netzwerkschlüssel stimmen nicht überein oder Protokollversionen unterscheiden sich.
-- Ein direkter TCP-Peer benötigt den **aktuellen** Port. HomeClip bevorzugt `45873`, fällt bei belegtem Port jedoch auf einen freien Port zurück.
+1. Dateien in dein GitHub-Repository übernehmen.
+2. GitHub → Actions → `Build HomeClip`.
+3. `Run workflow`.
+4. Artifacts herunterladen:
+   - `HomeClip-Android`
+   - `HomeClip-Windows`
+   - `HomeClip-iOS-unsigned`
 
-## Sicherheit
+## iOS-Test
 
-HomeClip erlaubt direkte Verbindungen nur zu privaten IPv4-Adressen. Jede HomeClip-Nachricht einschließlich `hello` wird mit dem gemeinsamen Netzwerkschlüssel AES-256-GCM-verschlüsselt. Die Adressen werden nur auf dem jeweiligen Gerät gespeichert. Kein zentraler Server. Öffne den HomeClip-TCP-Port nur im **privaten** Heimnetz, nicht ins Internet.
+Nach der Installation HomeClip öffnen und im Vordergrund lassen. HomeClip startet den LAN-Zugriff erst nach dem ersten sichtbaren Frame. Unter `Einstellungen → Netzwerkdiagnose` gibt es zusätzlich `Lokales Netzwerk aktivieren & Geräte suchen`. Dieser Button führt normale TCP-Unicast-Verbindungen im lokalen /24-Netz aus und soll damit den iOS-Local-Network-Dialog auslösen.
 
-## iOS Installation
+## Windows-Firewall
 
-Die GitHub-Action erzeugt eine **unsignierte** IPA. Auf einem unveränderten iPhone ist eine gültige Signierung durch den verwendeten Sideload-/Installationsweg nötig; eine unsignierte IPA ist nicht unmittelbar installierbar. Beim Installieren die neue App-Version und identische Bundle-ID sicherstellen.
-
-## Hinweis zu Tests
-
-Quelltext und Python-Patcher wurden statisch geprüft. Flutter, Xcode und ein realer Windows/iOS-Netzwerk-Test standen bei Erstellung nicht zur Verfügung; erfolgreiche Builds und automatische Discovery sind noch nicht verifiziert.
+HomeClip lauscht fest auf TCP-Port 45873. Für eingehende Verbindungen vom iPhone muss Windows HomeClip im privaten Netzwerk zulassen. Die App selbst benötigt keine Administratorrechte.
