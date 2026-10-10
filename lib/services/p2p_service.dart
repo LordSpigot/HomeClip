@@ -33,6 +33,121 @@ class P2PService {
   StreamSubscription<BonsoirDiscoveryEvent>? _discoverySub;
   Timer? _syncTimer;
   bool _syncing = false;
+  int discoveredServices = 0;
+  int resolvedServices = 0;
+  int ignoredServices = 0;
+  String? discoveryError;
+  final Set<String> _manualTargets = {};
+  final Set<String> _connecting = {};
+  final Map<String, int> _failedConnections = {};
+  List<String> localAddresses = [];
+  int get localPort => _server?.port ?? 0;
+  String get diagnosticSummary =>
+      'Bonjour: gefunden $discoveredServices, aufgelöst $resolvedServices, '
+      'nicht übernommen $ignoredServices'
+      '${discoveryError == null ? '' : ' · $discoveryError'}';
+
+  void seedManualTargets(Iterable<String> targets) {
+    _manualTargets.addAll(targets);
+  }
+
+  Future<void> _loadLocalAddresses() async {
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+        includeLinkLocal: false,
+      );
+      localAddresses = interfaces
+          .expand((network) => network.addresses.map((ip) => ip.address))
+          .where(_isPrivateIPv4)
+          .toSet()
+          .toList();
+    } catch (_) {
+      localAddresses = [];
+    }
+    onChanged();
+  }
+
+  static bool _isPrivateIPv4(String address) {
+    final ip = InternetAddress.tryParse(address);
+    if (ip == null || ip.type != InternetAddressType.IPv4) return false;
+    final a = ip.rawAddress;
+    return a[0] == 10 ||
+        (a[0] == 192 && a[1] == 168) ||
+        (a[0] == 172 && a[1] >= 16 && a[1] <= 31);
+  }
+
+  // Manual fallback: use the existing encrypted TCP protocol. Never send the
+  // room key in cleartext, and only allow private IPv4 LAN addresses.
+  Future<String> connectDirect(String input, {bool remember = true}) async {
+    final endpoint = input.trim().replaceFirst(RegExp(r'^homeclip://'), '');
+    final pieces = endpoint.split(':');
+    if (pieces.isEmpty || pieces.length > 2 || !_isPrivateIPv4(pieces.first)) {
+      throw const FormatException('Bitte eine private LAN-IP eingeben, z. B. 192.168.178.20:45873');
+    }
+    final port = pieces.length == 2 ? int.tryParse(pieces[1]) : 45873;
+    if (port == null || port < 1 || port > 65535) {
+      throw const FormatException('Ungültiger TCP-Port.');
+    }
+    final target = '${pieces.first}:$port';
+    if (!_connecting.add(target)) {
+      return 'Verbindung zu $target läuft bereits';
+    }
+    try {
+      final provisional = PeerEndpoint(
+        deviceId: target,
+        name: target,
+        host: pieces.first,
+        port: port,
+      );
+      final reply = await _requestSingle(provisional, {'t': 'hello'})
+          .timeout(const Duration(seconds: 7));
+      if (reply['t'] != 'hello' || reply['v'] != protocolVersion) {
+        throw StateError('Gegenstelle antwortet nicht mit HomeClip-Protokoll v$protocolVersion.');
+      }
+      final remoteId = reply['device'] as String?;
+      final remoteName = reply['name'] as String?;
+      if (remoteId == null || remoteId.isEmpty || remoteName == null) {
+        throw StateError('Ungültige Antwort der Gegenstelle.');
+      }
+      if (remoteId == settings.deviceId) {
+        throw StateError('Das ist dieses Gerät selbst.');
+      }
+      _peers[remoteId] = PeerEndpoint(
+        deviceId: remoteId,
+        name: remoteName,
+        host: pieces.first,
+        port: port,
+      );
+      _failedConnections.remove(remoteId);
+      if (remember) _manualTargets.add(target);
+      status = 'Direkt verbunden: $remoteName';
+      onChanged();
+      unawaited(syncNow());
+      return 'Verbunden mit $remoteName ($target)';
+    } on SocketException catch (e) {
+      throw StateError('TCP $target nicht erreichbar: ${e.message}. Windows-Firewall, IP und Port prüfen.');
+    } on TimeoutException {
+      throw StateError('Zeitüberschreitung zu $target. Firewall oder iOS-LAN-Freigabe prüfen.');
+    } on FormatException {
+      rethrow;
+    } catch (e) {
+      throw StateError('HomeClip-Handshake mit $target fehlgeschlagen: $e. Prüfe den Netzwerkschlüssel.');
+    } finally {
+      _connecting.remove(target);
+    }
+  }
+
+  Future<void> _refreshManualTargets() async {
+    for (final target in _manualTargets.toList()) {
+      try {
+        await connectDirect(target, remember: false);
+      } catch (_) {
+        // Device may be offline. Keep saved endpoint for later retries.
+      }
+    }
+  }
   String status = 'Startet …';
   final Map<String, PeerEndpoint> _peers = {};
 
@@ -47,6 +162,7 @@ class P2PService {
       _server = await ServerSocket.bind(InternetAddress.anyIPv4, 0, shared: true);
     }
     _server!.listen(_handleSocket);
+    await _loadLocalAddresses();
 
     final service = BonsoirService(
       name: settings.deviceName,
@@ -58,30 +174,59 @@ class P2PService {
         'device': settings.deviceId,
       },
     );
-    status = 'Veröffentliche Gerät über Bonjour …';
+    // Bonjour is optional. A permission denial must not stop the local TCP
+    // listener, so manual encrypted IP pairing remains available.
+    try {
+      status = 'Veröffentliche Gerät über Bonjour …';
+      onChanged();
+      _broadcast = BonsoirBroadcast(service: service);
+      await _broadcast!.initialize();
+      await _broadcast!.start();
+    } catch (e) {
+      discoveryError = 'Bonjour-Ankündigung: $e';
+    }
+    try {
+      status = 'Suche Geräte im lokalen Netzwerk …';
+      onChanged();
+      _discovery = BonsoirDiscovery(type: serviceType);
+      await _discovery!.initialize();
+      _discoverySub = _discovery!.eventStream!.listen(
+        (event) => unawaited(_onDiscoveryEvent(event)),
+        onError: (Object e) {
+          discoveryError = 'Bonjour-Listener: $e';
+          onChanged();
+        },
+      );
+      await _discovery!.start();
+    } catch (e) {
+      discoveryError = 'Bonjour-Suche: $e';
+    }
+    status = discoveryError == null
+        ? 'Bonjour aktiv · TCP ${_server!.port}'
+        : 'TCP ${_server!.port} aktiv · Bonjour eingeschränkt';
     onChanged();
-    _broadcast = BonsoirBroadcast(service: service);
-    await _broadcast!.initialize();
-    await _broadcast!.start();
-
-    status = 'Suche Geräte im lokalen Netzwerk …';
-    onChanged();
-    _discovery = BonsoirDiscovery(type: serviceType);
-    await _discovery!.initialize();
-    _discoverySub = _discovery!.eventStream!.listen(_onDiscoveryEvent);
-    await _discovery!.start();
-
-    status = 'Bonjour aktiv · TCP ${_server!.port}';
-    onChanged();
-    _syncTimer = Timer.periodic(const Duration(seconds: 4), (_) => syncNow());
+    _syncTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      unawaited(_refreshManualTargets());
+      unawaited(syncNow());
+    });
+    unawaited(_refreshManualTargets());
   }
 
   Future<void> stop() async {
     _syncTimer?.cancel();
     await _discoverySub?.cancel();
-    await _discovery?.stop();
-    await _broadcast?.stop();
+    try {
+      await _discovery?.stop();
+    } catch (_) {
+      // Bonjour may never have initialized (e.g. iOS permission denied).
+    }
+    try {
+      await _broadcast?.stop();
+    } catch (_) {
+      // A failed broadcast must not block restarting TCP + manual pairing.
+    }
     await _server?.close();
+    _peers.clear();
   }
 
   Future<void> _onDiscoveryEvent(BonsoirDiscoveryEvent event) async {
@@ -89,39 +234,55 @@ class P2PService {
     if (service == null) return;
 
     if (event is BonsoirDiscoveryServiceFoundEvent) {
-      await service.resolve(_discovery!.serviceResolver);
+      discoveredServices++;
+      onChanged();
+      try {
+        if (_discovery != null) {
+          await service.resolve(_discovery!.serviceResolver);
+        }
+      } catch (e) {
+        discoveryError = 'Bonjour-Auflösung: $e';
+        onChanged();
+      }
       return;
     }
 
     if (event is BonsoirDiscoveryServiceResolvedEvent ||
         event is BonsoirDiscoveryServiceUpdatedEvent) {
+      resolvedServices++;
       final deviceId = service.attributes['device'];
       final room = service.attributes['room'];
-      if (deviceId == null || deviceId == settings.deviceId || room != settings.roomHash) return;
-      final addresses = service.hostAddresses.where((a) => a.isNotEmpty).toList();
-      if (addresses.isEmpty) return;
-      final host = addresses.firstWhere(
-        (a) => InternetAddress.tryParse(a)?.type == InternetAddressType.IPv4,
-        orElse: () => addresses.first,
-      );
-      _peers[deviceId] = PeerEndpoint(
-        deviceId: deviceId,
-        name: service.name,
-        host: host,
-        port: service.port,
-      );
-      status = 'Verbunden mit ${_peers.length} Gerät(en)';
+      if (deviceId == settings.deviceId || (room != null && room != settings.roomHash)) {
+        ignoredServices++;
+        onChanged();
+        return;
+      }
+      final addresses = service.hostAddresses.where(_isPrivateIPv4).toList();
+      if (addresses.isEmpty) {
+        ignoredServices++;
+        discoveryError = 'Bonjour hat keinen nutzbaren LAN-IPv4-Host geliefert';
+        onChanged();
+        return;
+      }
+      for (final host in addresses) {
+        try {
+          // Authenticate through the encrypted channel; do not trust mDNS TXT.
+          await connectDirect('$host:${service.port}', remember: false);
+          return;
+        } catch (e) {
+          discoveryError = 'Bonjour-Peer nicht erreichbar: $e';
+        }
+      }
+      ignoredServices++;
       onChanged();
-      unawaited(syncNow());
       return;
     }
 
     if (event is BonsoirDiscoveryServiceLostEvent) {
       final deviceId = service.attributes['device'];
-      if (deviceId != null) {
-        _peers.remove(deviceId);
+      if (deviceId != null && _peers.remove(deviceId) != null) {
         status = _peers.isEmpty
-            ? 'Bonjour aktiv · keine anderen Geräte gefunden'
+            ? 'Bonjour aktiv · keine erreichbaren Geräte'
             : 'Verbunden mit ${_peers.length} Gerät(en)';
         onChanged();
       }
@@ -135,8 +296,14 @@ class P2PService {
       for (final peer in peers) {
         try {
           await _syncPeer(peer).timeout(const Duration(seconds: 8));
+          _failedConnections.remove(peer.deviceId);
         } catch (_) {
-          // Peer may have gone offline between discovery and sync.
+          final failures = (_failedConnections[peer.deviceId] ?? 0) + 1;
+          _failedConnections[peer.deviceId] = failures;
+          if (failures >= 3) {
+            _peers.remove(peer.deviceId);
+            onChanged();
+          }
         }
       }
     } finally {
@@ -284,6 +451,14 @@ class P2PService {
     try {
       final request = await reader.frames.first.timeout(const Duration(seconds: 5));
       switch (request['t']) {
+        case 'hello':
+          await writer.send({
+            't': 'hello',
+            'v': protocolVersion,
+            'device': settings.deviceId,
+            'name': settings.deviceName,
+          });
+          break;
         case 'index':
           await writer.send({
             't': 'index',

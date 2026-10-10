@@ -33,6 +33,51 @@ class AppController extends ChangeNotifier {
   bool initialized = false;
   String? lastError;
   String detectedDeviceName = 'HomeClip-Gerät';
+  String iosNetworkDiagnostic = 'Noch nicht geprüft';
+  String? lastManualConnection;
+  String get discoveryDiagnostic => p2p?.diagnosticSummary ?? 'Netzwerk nicht gestartet';
+  List<String> get localEndpoints =>
+      p2p == null || p2p!.localPort == 0
+          ? const []
+          : p2p!.localAddresses.map((ip) => '$ip:${p2p!.localPort}').toList();
+
+  Future<String> requestLocalNetworkAccess() async {
+    iosNetworkDiagnostic = await localNetworkPermissionService.triggerIfNeeded();
+    notifyListeners();
+    await Future<void>.delayed(const Duration(milliseconds: 850));
+    iosNetworkDiagnostic = await localNetworkPermissionService.diagnostic();
+    notifyListeners();
+    return iosNetworkDiagnostic;
+  }
+
+  Future<String> connectManual(String address) async {
+    if (p2p == null) throw StateError('P2P-Netzwerk ist noch nicht gestartet.');
+    try {
+      final message = await p2p!.connectDirect(address);
+      final endpoint = address.trim().replaceFirst(RegExp(r'^homeclip://'), '');
+      await settingsService.saveManualEndpoint(
+        endpoint.contains(':') ? endpoint : '$endpoint:45873',
+      );
+      lastManualConnection = message;
+      notifyListeners();
+      return message;
+    } catch (e) {
+      lastManualConnection = '$e';
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> retryDiscovery() async {
+    await _startP2P();
+    notifyListeners();
+  }
+
+  Future<void> refreshLocalNetworkDiagnostic() async {
+    iosNetworkDiagnostic = await localNetworkPermissionService.diagnostic();
+    notifyListeners();
+  }
+
 
   List<ClipItem> get items => storage.visibleItems;
   int get peerCount => p2p?.peers.length ?? 0;
@@ -84,14 +129,16 @@ class AppController extends ChangeNotifier {
   Future<void> _startP2P() async {
     if (settings == null) return;
     await p2p?.stop();
-    await localNetworkPermissionService.triggerIfNeeded();
+    iosNetworkDiagnostic = await localNetworkPermissionService.triggerIfNeeded();
     p2p = P2PService(
       settings: settings!,
       storage: storage,
       onChanged: notifyListeners,
     );
     try {
+      p2p!.seedManualTargets(await settingsService.loadManualEndpoints());
       await p2p!.start();
+      iosNetworkDiagnostic = await localNetworkPermissionService.diagnostic();
       lastError = null;
     } catch (e) {
       lastError = 'P2P konnte nicht gestartet werden: $e';

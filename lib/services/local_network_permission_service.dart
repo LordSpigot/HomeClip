@@ -5,16 +5,27 @@ import 'package:flutter/services.dart';
 class LocalNetworkPermissionService {
   static const _channel = MethodChannel('homeclip/local_network');
 
-  Future<void> triggerIfNeeded() async {
-    if (!Platform.isIOS) return;
+  Future<String> triggerIfNeeded() async {
+    if (!Platform.isIOS) return 'Berechtigung auf dieser Plattform nicht erforderlich';
     try {
-      await _channel.invokeMethod<void>('triggerLocalNetworkPrompt');
+      final result = await _channel.invokeMethod<String>('triggerLocalNetworkPrompt');
+      return result ?? 'Bonjour-Anforderung gestartet';
     } on MissingPluginException {
-      // Old builds do not yet have the native iOS bridge. Bonjour below will
-      // still attempt to trigger the permission request.
-    } on PlatformException {
-      // The actual permission state is owned by iOS. Discovery handles denied
-      // access by simply returning no peers, so this preflight must not abort.
+      return 'FEHLER: iOS-Channel nicht registriert. App-Version/Build prüfen.';
+    } on PlatformException catch (e) {
+      return 'iOS-Berechtigungsfehler: ${e.code} ${e.message ?? ''}';
+    }
+  }
+
+  Future<String> diagnostic() async {
+    if (!Platform.isIOS) return 'iOS-Diagnose nicht erforderlich';
+    try {
+      return await _channel.invokeMethod<String>('getLocalNetworkDiagnostic')
+          ?? 'iOS-Status nicht verfügbar';
+    } on MissingPluginException {
+      return 'FEHLER: iOS-Channel fehlt. UIScene-/Build-Konfiguration prüfen.';
+    } on PlatformException catch (e) {
+      return 'iOS-Diagnose fehlgeschlagen: ${e.message ?? e.code}';
     }
   }
 }

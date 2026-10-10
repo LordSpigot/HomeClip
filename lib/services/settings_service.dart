@@ -90,6 +90,19 @@ class SettingsService {
     await _prefs.setInt(_autoDownloadKey, settings.autoDownloadBytes);
   }
 
+  static const _manualEndpointsKey = 'manual_endpoints';
+
+  Future<List<String>> loadManualEndpoints() async =>
+      (await _prefs.getStringList(_manualEndpointsKey)) ?? <String>[];
+
+  Future<void> saveManualEndpoint(String target) async {
+    final endpoints = await loadManualEndpoints();
+    if (!endpoints.contains(target)) {
+      endpoints.add(target);
+      await _prefs.setStringList(_manualEndpointsKey, endpoints);
+    }
+  }
+
   String generateNetworkKey() {
     final random = Random.secure();
     final bytes = List<int>.generate(24, (_) => random.nextInt(256));

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/app_controller.dart';
+import 'network_diagnostics_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -98,6 +99,18 @@ class SettingsScreen extends StatelessWidget {
                 'Peers werden im gleichen LAN automatisch über Bonjour/mDNS gefunden.',
               ),
               isThreeLine: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.cable_rounded),
+              title: const Text('Netzwerkdiagnose & direkte Verbindung'),
+              subtitle: const Text('IP-Adressen, Bonjour-Fehler und iOS-Berechtigung prüfen'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => NetworkDiagnosticsScreen(controller: controller),
+              )),
             ),
           ),
           if (controller.lastError != null) ...[
