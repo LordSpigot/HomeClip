@@ -30,8 +30,8 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
     setState(() {
       _busy = true;
       _result = Platform.isIOS
-          ? 'Sende HomeClip-Discovery … Falls iOS fragt, bitte „Erlauben“ wählen.'
-          : 'Sende HomeClip-Discovery …';
+          ? 'Prüfe native DNS-SD/Bonjour-Suche … Falls iOS fragt, bitte „Erlauben“ wählen.'
+          : 'Prüfe native DNS-SD-Suche …';
     });
     try {
       final result = await widget.controller.scanLocalNetwork();
@@ -66,22 +66,16 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
             body: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Text(
-                  'Dieses Gerät',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
+                Text('Dieses Gerät', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 6),
                 Text(controller.settings?.deviceName ?? '-'),
                 const SizedBox(height: 12),
-                Text(
-                  'Eigene LAN-Adresse:',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
+                Text('Eigene LAN-Adresse:', style: Theme.of(context).textTheme.titleSmall),
                 if (controller.localEndpoints.isEmpty)
                   Text(
                     controller.networkStarting
                         ? 'Netzwerk wird gestartet …'
-                        : 'Keine private IPv4-Adresse verfügbar. WLAN/LAN prüfen.',
+                        : 'Keine private IPv4-Adresse ermittelt. DNS-SD kann trotzdem über den Hostnamen funktionieren.',
                   )
                 else
                   for (final endpoint in controller.localEndpoints)
@@ -91,9 +85,7 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                       trailing: IconButton(
                         icon: const Icon(Icons.copy),
                         tooltip: 'Adresse kopieren',
-                        onPressed: () => Clipboard.setData(
-                          ClipboardData(text: endpoint),
-                        ),
+                        onPressed: () => Clipboard.setData(ClipboardData(text: endpoint)),
                       ),
                     ),
                 const Divider(height: 30),
@@ -102,13 +94,11 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                   const SizedBox(height: 8),
                   SelectableText(
                     'Startfehler: ${controller.lastError}',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                 ],
                 const SizedBox(height: 8),
-                Text(controller.discoveryDiagnostic),
+                SelectableText(controller.discoveryDiagnostic),
                 const SizedBox(height: 14),
                 FilledButton.icon(
                   onPressed: _busy ? null : _scan,
@@ -121,29 +111,24 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                       : const Icon(Icons.radar_rounded),
                   label: Text(
                     Platform.isIOS
-                        ? 'Lokales Netzwerk prüfen & Geräte suchen'
-                        : 'HomeClip-Geräte suchen',
+                        ? 'Lokales Netzwerk & DNS-SD prüfen'
+                        : 'HomeClip-Dienste prüfen',
                   ),
                 ),
                 if (Platform.isIOS) ...[
                   const SizedBox(height: 10),
                   const Text(
-                    'iOS zeigt die Freigabe für „Lokales Netzwerk“ erst an, '
-                    'wenn HomeClip im Vordergrund wirklich auf dein LAN zugreift. '
-                    'HomeClip sendet dafür nur wenige UDP-Broadcasts im Heimnetz. '
-                    'Es werden keine 253 IP-Adressen mehr durchprobiert.',
+                    'HomeClip verwendet auf iPhone/iPad ausschließlich Apples native '
+                    'Bonjour/DNS-SD-Schnittstelle für die Geräteerkennung. Es gibt '
+                    'keinen eigenen UDP-Broadcast und keinen IP-Massenscan.',
                   ),
                 ],
                 const Divider(height: 35),
-                Text(
-                  'Direktverbindung',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
+                Text('Direktverbindung', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
                 const Text(
-                  'Alternativ kannst du die oben angezeigte Adresse des anderen '
-                  'Geräts direkt eintragen. Beide Geräte müssen denselben '
-                  'HomeClip-Schlüssel verwenden.',
+                  'Fallback: Trage die LAN-Adresse des anderen Geräts direkt ein. '
+                  'Beide Geräte müssen denselben HomeClip-Schlüssel verwenden.',
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -171,10 +156,9 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                 ],
                 const SizedBox(height: 18),
                 const Text(
-                  'HomeClip nutzt UDP 45872 nur zur Geräteerkennung und TCP 45873 '
-                  'für den verschlüsselten Sync. Unter Windows sollte dein Heim-WLAN '
-                  'als privates Netzwerk eingestuft sein. Gast-WLAN oder '
-                  'Client-/AP-Isolation verhindert P2P.',
+                  'HomeClip ist masterlos: DNS-SD findet gleichberechtigte Peers, '
+                  'TCP 45873 übernimmt den verschlüsselten Merge-Sync. Unter Windows '
+                  'sollte dein Heim-WLAN als privates Netzwerk eingestuft sein.',
                 ),
                 const SizedBox(height: 12),
                 Text(

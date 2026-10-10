@@ -8,6 +8,7 @@ import 'package:mime/mime.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/clip_item.dart';
+import '../models/hlc.dart';
 import 'device_identity_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
@@ -24,6 +25,7 @@ class AppController extends ChangeNotifier {
   final DeviceIdentityService deviceIdentityService;
   final StorageService storage = StorageService();
 
+  HybridLogicalClock? clock;
   AppSettings? settings;
   P2PService? p2p;
   bool initialized = false;
@@ -55,6 +57,10 @@ class AppController extends ChangeNotifier {
     await storage.initialize();
     detectedDeviceName = await deviceIdentityService.detectName();
     settings = await settingsService.load();
+    if (settings != null) {
+      clock = HybridLogicalClock(settings!.deviceId);
+      clock!.observeEncoded(storage.maxRevisionHlc);
+    }
 
     if (settings != null && settings!.deviceName != detectedDeviceName) {
       settings = settings!.copyWith(deviceName: detectedDeviceName);
@@ -87,6 +93,8 @@ class AppController extends ChangeNotifier {
       networkKey: key,
       deviceName: detectedDeviceName,
     );
+    clock = HybridLogicalClock(settings!.deviceId);
+    clock!.observeEncoded(storage.maxRevisionHlc);
     // This is user initiated while the app is foregrounded, so it is also a
     // good moment for iOS to present Local Network privacy.
     await startNetworkingAfterUi();
@@ -98,7 +106,7 @@ class AppController extends ChangeNotifier {
     detectedDeviceName = await deviceIdentityService.detectName();
     settings = settings!.copyWith(deviceName: detectedDeviceName);
     await settingsService.save(settings!);
-    // The refreshed name is advertised by the next UDP announcement.
+    // DNS-SD service identity stays stable; the human name is exchanged in the handshake.
     notifyListeners();
   }
 
@@ -107,6 +115,7 @@ class AppController extends ChangeNotifier {
     final service = P2PService(
       settings: settings!,
       storage: storage,
+      clock: clock!,
       onChanged: notifyListeners,
     );
     p2p = service;
@@ -163,15 +172,18 @@ class AppController extends ChangeNotifier {
   Future<void> addText(String text) async {
     final value = text.trim();
     if (value.isEmpty || settings == null) return;
+    final stamp = clock!.tick();
     final item = ClipItem(
       id: const Uuid().v4(),
       kind: ClipKind.text,
       createdAt: DateTime.now().toUtc(),
+      createdHlc: stamp.encode(),
+      revisionHlc: stamp.encode(),
       originDeviceId: settings!.deviceId,
       text: value,
       sizeBytes: value.length,
     );
-    await storage.upsert(item);
+    await storage.upsertLocal(item);
     notifyListeners();
     unawaited(p2p?.notifyPeers() ?? Future<void>.value());
   }
@@ -206,10 +218,13 @@ class AppController extends ChangeNotifier {
     final mime = lookupMimeType(picked.path!);
     final inferred =
         requestedKind == ClipKind.file ? _kindFromMime(mime) : requestedKind;
+    final stamp = clock!.tick();
     final metadata = ClipItem(
       id: const Uuid().v4(),
       kind: inferred,
       createdAt: DateTime.now().toUtc(),
+      createdHlc: stamp.encode(),
+      revisionHlc: stamp.encode(),
       originDeviceId: settings!.deviceId,
       fileName: picked.name,
       mimeType: mime,
@@ -233,7 +248,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> deleteItem(ClipItem item) async {
-    await storage.markDeleted(item.id);
+    await storage.markDeleted(
+      item.id,
+      revisionHlc: clock!.tick().encode(),
+    );
     notifyListeners();
     unawaited(p2p?.notifyPeers() ?? Future<void>.value());
   }
@@ -242,6 +260,10 @@ class AppController extends ChangeNotifier {
     if (item.hasLocalPayload) return;
     await p2p?.download(item.id);
     notifyListeners();
+  }
+
+  Future<void> resumeNetworking() async {
+    await p2p?.refreshAfterResume();
   }
 
   Future<void> setTheme(String value) async {

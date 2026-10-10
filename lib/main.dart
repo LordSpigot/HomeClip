@@ -13,27 +13,49 @@ Future<void> main() async {
   await controller.initialize();
   runApp(HomeClipApp(controller: controller));
 
-  // iOS Local Network privacy must be triggered while the app is foregrounded.
-  // Waiting until the first frame also prevents Bonjour startup from delaying
-  // or interfering with application launch.
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(controller.startNetworkingAfterUi());
   });
 }
 
-class HomeClipApp extends StatelessWidget {
+class HomeClipApp extends StatefulWidget {
   const HomeClipApp({super.key, required this.controller});
   final AppController controller;
 
   @override
+  State<HomeClipApp> createState() => _HomeClipAppState();
+}
+
+class _HomeClipAppState extends State<HomeClipApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(widget.controller.resumeNetworking());
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: widget.controller,
       builder: (context, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'HomeClip',
-          themeMode: controller.themeMode,
+          themeMode: widget.controller.themeMode,
           theme: ThemeData(
             useMaterial3: true,
             colorSchemeSeed: Colors.indigo,
@@ -44,9 +66,9 @@ class HomeClipApp extends StatelessWidget {
             colorSchemeSeed: Colors.indigo,
             brightness: Brightness.dark,
           ),
-          home: controller.settings == null
-              ? SetupScreen(controller: controller)
-              : HomeScreen(controller: controller),
+          home: widget.controller.settings == null
+              ? SetupScreen(controller: widget.controller)
+              : HomeScreen(controller: widget.controller),
         );
       },
     );

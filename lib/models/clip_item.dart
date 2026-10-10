@@ -1,3 +1,5 @@
+import 'hlc.dart';
+
 enum ClipKind { text, image, video, file }
 
 class ClipItem {
@@ -5,6 +7,8 @@ class ClipItem {
     required this.id,
     required this.kind,
     required this.createdAt,
+    required this.createdHlc,
+    required this.revisionHlc,
     required this.originDeviceId,
     this.text,
     this.fileName,
@@ -17,6 +21,8 @@ class ClipItem {
   final String id;
   final ClipKind kind;
   final DateTime createdAt;
+  final String createdHlc;
+  final String revisionHlc;
   final String originDeviceId;
   final String? text;
   final String? fileName;
@@ -38,25 +44,35 @@ class ClipItem {
     bool clearLocalFileName = false,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
+    String? revisionHlc,
   }) {
     return ClipItem(
       id: id,
       kind: kind,
       createdAt: createdAt,
+      createdHlc: createdHlc,
+      revisionHlc: revisionHlc ?? this.revisionHlc,
       originDeviceId: originDeviceId,
       text: text ?? this.text,
       fileName: fileName ?? this.fileName,
       mimeType: mimeType ?? this.mimeType,
       sizeBytes: sizeBytes ?? this.sizeBytes,
-      localFileName: clearLocalFileName ? null : (localFileName ?? this.localFileName),
+      localFileName:
+          clearLocalFileName ? null : (localFileName ?? this.localFileName),
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
-  Map<String, dynamic> toJson({bool includeLocal = true, bool includeText = true}) => {
+  Map<String, dynamic> toJson({
+    bool includeLocal = true,
+    bool includeText = true,
+  }) =>
+      {
         'id': id,
         'kind': kind.name,
         'createdAt': createdAt.toUtc().toIso8601String(),
+        'createdHlc': createdHlc,
+        'revisionHlc': revisionHlc,
         'originDeviceId': originDeviceId,
         if (includeText && text != null) 'text': text,
         if (fileName != null) 'fileName': fileName,
@@ -72,19 +88,29 @@ class ClipItem {
       };
 
   factory ClipItem.fromJson(Map<String, dynamic> json) {
+    final createdAt = DateTime.parse(json['createdAt'] as String);
+    final originDeviceId = json['originDeviceId'] as String;
+    final deletedAt = json['deletedAt'] == null
+        ? null
+        : DateTime.parse(json['deletedAt'] as String);
+    final createdHlc = json['createdHlc'] as String? ??
+        HlcStamp.legacy(createdAt, originDeviceId);
+    final revisionHlc = json['revisionHlc'] as String? ??
+        HlcStamp.legacy(deletedAt ?? createdAt, originDeviceId);
+
     return ClipItem(
       id: json['id'] as String,
       kind: ClipKind.values.byName(json['kind'] as String),
-      createdAt: DateTime.parse(json['createdAt'] as String),
-      originDeviceId: json['originDeviceId'] as String,
+      createdAt: createdAt,
+      createdHlc: createdHlc,
+      revisionHlc: revisionHlc,
+      originDeviceId: originDeviceId,
       text: json['text'] as String?,
       fileName: json['fileName'] as String?,
       mimeType: json['mimeType'] as String?,
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
       localFileName: json['localFileName'] as String?,
-      deletedAt: json['deletedAt'] == null
-          ? null
-          : DateTime.parse(json['deletedAt'] as String),
+      deletedAt: deletedAt,
     );
   }
 }

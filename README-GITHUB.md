@@ -1,46 +1,84 @@
-# HomeClip v0.3.0 – GitHub-only Build
+# HomeClip v0.4.0 – masterless P2P
 
 HomeClip ist eine private, bewusst manuell befüllte Heimnetz-Ablage für Text,
-Bilder, Videos und Dateien. Es gibt keinen zentralen Server und kein automatisches
-Mitlesen der System-Zwischenablage.
+Bilder, Videos und Dateien. Es gibt **keinen zentralen Server**, keinen Master und
+kein automatisches Mitschneiden der System-Zwischenablage.
 
-## Netzwerkarchitektur v0.3
+## Masterless-Synchronisierung
 
-- UDP **45872**: sehr kleine Discovery-Broadcasts im LAN
-- TCP **45873**: verschlüsselter HomeClip-Handshake, Metadaten und Dateiübertragung
-- kein Bonjour / mDNS / Bonsoir mehr
-- kein Scan aller 253 Hosts im Subnetz mehr
-- AES-256-GCM für HomeClip-Protokolldaten
-- Geräte mit anderem HomeClip-Schlüssel werden bereits über den Room-Hash ignoriert;
-  der eigentliche Handshake ist zusätzlich verschlüsselt
+Jedes Gerät ist gleichberechtigt und hält einen eigenen lokalen Stand.
+Bei einer Verbindung tauschen beide Peers ihre Metadaten aus und mergen sie.
+
+- neue Einträge bekommen eine UUID + Hybrid Logical Clock (HLC)
+- die logisch neuere Revision gewinnt – nicht Windows, iPhone oder Android
+- Löschungen werden als **Tombstones** weitergegeben
+- ein später wieder online kommendes Gerät kann gelöschte Einträge daher nicht
+  versehentlich wiederherstellen
+- große Dateien bleiben dezentral; jeder Peer mit lokaler Kopie kann Quelle sein
+- Metadaten werden auf allen Peers gemerged, Payloads nur nach Größenregel oder
+  manuell mit **Laden** übertragen
+
+## Geräteerkennung v0.4
+
+HomeClip verwendet keine selbstgebauten UDP-Broadcasts und keinen Subnetz-Scan.
+Die Erkennung läuft über die nativen DNS-SD/Bonjour/NSD-Schnittstellen des
+Betriebssystems mit dem Diensttyp:
+
+`_homeclip._tcp`
+
+Danach läuft der verschlüsselte HomeClip-Handshake und Sync über TCP **45873**.
+Eine direkte Verbindung per `192.168.x.x:45873` bleibt als Fallback verfügbar.
 
 ## GitHub Actions – Kostenbremse
 
-Der Workflow läuft absichtlich sequenziell:
+Der Workflow startet ausschließlich manuell. Beim Klick auf **Run workflow** gibt
+es die Auswahl:
 
-1. **Preflight auf Ubuntu** – `pub get`, `flutter analyze`, Patch-Prüfung
-2. **Android** – nur wenn Preflight grün ist
-3. **Windows** – nur wenn Android grün ist
-4. **iOS/macOS** – erst ganz zuletzt, wenn alles davor grün ist
+- `preflight` – Standard und günstig; baut noch keine App
+- `android`
+- `windows`
+- `ios`
+- `all`
 
-Flutter ist auf **3.47.7** gepinnt. Der Workflow startet ausschließlich manuell
-über `Actions -> Build HomeClip -> Run workflow`. `concurrency` verhindert zwei
-parallele HomeClip-Builds.
+Empfohlen:
+
+1. zuerst **preflight** ausführen
+2. nur wenn dieser grün ist, **all** oder die gewünschte Plattform starten
+
+Bei `all` läuft die Kette absichtlich sequenziell:
+
+1. Preflight / Ubuntu: `pub get`, `flutter analyze`, `flutter test` (inkl. verschlüsseltem TCP-Loopback), Patch-Prüfung
+2. Android – nur wenn Preflight grün ist
+3. Windows – nur wenn Android grün ist
+4. iOS/macOS – erst ganz zuletzt, wenn Windows ebenfalls grün ist
+
+Flutter ist auf **3.47.7** gepinnt und alle direkten Dart-Abhängigkeiten sind
+exakt festgelegt. Der Preflight erzeugt `pubspec.lock`; die Plattformjobs nutzen
+dieselbe Lock-Datei.
 
 ## Android
 
-Für den privaten v0.3.0-Build wird `targetSdk` bewusst auf **36** gepinnt. Damit bleibt der normale Socket-Zugriff im Heimnetz auf Android 16/17 im Legacy-Modus, ohne schon die neue Android-17-Runtime-Berechtigung `ACCESS_LOCAL_NETWORK` einzubauen. Wenn HomeClip später in einen Store soll, wird diese Berechtigung sauber nachgerüstet.
+Der private Build bleibt auf `targetSdk 36`. Für DNS-SD werden die nativen
+Android-NSD-Berechtigungen inklusive `CHANGE_WIFI_MULTICAST_STATE` gesetzt.
 
-## Windows
+## Windows 11
 
-Das Heimnetz sollte in Windows als **Privat** eingestuft sein. HomeClip lauscht
-auf TCP 45873 und nutzt UDP 45872 zur Erkennung. Bei einer Firewall-Abfrage nur
-private Netzwerke erlauben.
+Das Heim-WLAN sollte als **Privat** eingestuft sein. HomeClip lauscht auf TCP
+45873. Bei einer Firewall-Abfrage HomeClip für private Netzwerke zulassen.
+DNS-SD verwendet die native Windows-Unterstützung des `nsd`-Plugins.
 
-## iOS
+## iPhone / iPad
 
-`NSLocalNetworkUsageDescription` wird beim Build in die App geschrieben. HomeClip
-startet die Discovery erst nach dem ersten sichtbaren Flutter-Frame. Der erste
-UDP-LAN-Zugriff soll dadurch im Vordergrund erfolgen.
+Der Build schreibt automatisch:
 
-Die erzeugte IPA ist absichtlich **unsigniert**.
+- `NSLocalNetworkUsageDescription`
+- `NSBonjourServices` mit `_homeclip._tcp`
+
+in `Info.plist`. Die Discovery startet erst nach dem ersten sichtbaren App-Frame.
+Die erzeugte IPA ist weiterhin absichtlich **unsigniert**.
+
+## Update von v0.3
+
+Die lokale Datenbank wird beim Lesen migriert: ältere Einträge ohne HLC-Felder
+bekommen deterministische Legacy-HLC-Werte aus ihrem bisherigen Zeitstempel.
+Bestehende Inhalte müssen daher nicht gelöscht werden.

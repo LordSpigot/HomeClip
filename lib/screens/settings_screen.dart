@@ -96,7 +96,7 @@ class SettingsScreen extends StatelessWidget {
               title: Text('${controller.peerCount} Gerät(e) online'),
               subtitle: Text(
                 '${controller.networkStatus}\n'
-                'Peers werden im gleichen LAN automatisch über Bonjour/mDNS gefunden.',
+                'Gleichberechtigte Peers werden im LAN über native DNS-SD/Bonjour-Dienste gefunden.',
               ),
               isThreeLine: true,
             ),
@@ -106,7 +106,7 @@ class SettingsScreen extends StatelessWidget {
             child: ListTile(
               leading: const Icon(Icons.cable_rounded),
               title: const Text('Netzwerkdiagnose & direkte Verbindung'),
-              subtitle: const Text('LAN-Scan, IP-Adressen und Verbindungsfehler prüfen'),
+              subtitle: const Text('DNS-SD, IP-Adressen und Verbindungsfehler prüfen'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => NetworkDiagnosticsScreen(controller: controller),
@@ -125,7 +125,7 @@ class SettingsScreen extends StatelessWidget {
           ],
           const SizedBox(height: 10),
           Text(
-            'Auf iPhone/iPad startet HomeClip den Netzwerkzugriff erst nach dem ersten sichtbaren App-Frame. Zusätzlich kann unter Netzwerkdiagnose ein direkter LAN-Scan gestartet werden, der die iOS-Freigabe auslöst.',
+            'HomeClip arbeitet masterlos: Jeder Peer hält seinen eigenen Stand und merged neuere Änderungen. Löschungen werden als Tombstones synchronisiert, damit alte Offline-Geräte nichts wiederherstellen.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

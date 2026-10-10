@@ -1,7 +1,8 @@
-"""Patch fresh `flutter create` output for HomeClip v0.3.
+"""Patch fresh `flutter create` output for HomeClip v0.4.
 
-HomeClip uses normal UDP broadcast (45872) for discovery and TCP (45873)
-for encrypted peer traffic. It deliberately does not use Bonjour/mDNS.
+HomeClip uses the native platform DNS-SD/Bonjour APIs through package:nsd
+for peer discovery and TCP 45873 for encrypted masterless synchronization.
+No custom UDP broadcast or subnet scan is used.
 """
 from pathlib import Path
 import plistlib
@@ -16,6 +17,7 @@ if manifest.exists():
         'android.permission.INTERNET',
         'android.permission.ACCESS_NETWORK_STATE',
         'android.permission.ACCESS_WIFI_STATE',
+        'android.permission.CHANGE_WIFI_MULTICAST_STATE',
     }
     missing = [p for p in sorted(permissions) if f'android:name="{p}"' not in text]
     if missing:
@@ -27,6 +29,10 @@ if manifest.exists():
         )
         text = text[:end + 1] + insertion + text[end + 1:]
         manifest.write_text(text, encoding='utf-8')
+
+    # Keep target 36 for this private build. Android's new local-network runtime
+    # permission applies to apps targeting 37+, while DNS-SD still uses the
+    # native NSD stack here.
     gradle = root / 'android/app/build.gradle.kts'
     if gradle.exists():
         gradle_text = gradle.read_text(encoding='utf-8')
@@ -35,19 +41,20 @@ if manifest.exists():
             'targetSdk = 36',
         )
         gradle.write_text(gradle_text, encoding='utf-8')
-    print('Android: LAN permissions configured; targetSdk pinned to 36')
+    print('Android: native DNS-SD permissions configured; targetSdk pinned to 36')
 
 plist = root / 'ios/Runner/Info.plist'
 if plist.exists():
     with plist.open('rb') as stream:
         settings = plistlib.load(stream)
     settings['NSLocalNetworkUsageDescription'] = (
-        'HomeClip sucht deine Geräte im WLAN und überträgt nur bewusst hinzugefügte Inhalte.'
+        'HomeClip findet deine eigenen Geräte im Heimnetz und synchronisiert '
+        'nur Inhalte, die du bewusst zu HomeClip hinzufügst.'
     )
-    settings.pop('NSBonjourServices', None)
+    settings['NSBonjourServices'] = ['_homeclip._tcp']
     with plist.open('wb') as stream:
         plistlib.dump(settings, stream)
-    print('iOS: Local Network privacy description configured (no Bonjour)')
+    print('iOS: Local Network privacy and _homeclip._tcp Bonjour service configured')
 
 if not manifest.exists() and not plist.exists():
     print('No Android/iOS platform in this job: nothing to patch')
