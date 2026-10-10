@@ -28,7 +28,7 @@ env:
 jobs:
   preflight:
     name: Preflight (cheap)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -98,7 +98,7 @@ jobs:
           PY
 
       - name: Freeze resolved dependency graph
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: homeclip-pubspec-lock
           path: pubspec.lock
@@ -109,7 +109,7 @@ jobs:
     name: Android APK
     needs: preflight
     if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'android') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -134,7 +134,7 @@ jobs:
           cp analysis_options.yaml generated/analysis_options.yaml
 
       - name: Reuse Preflight dependency lock
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: homeclip-pubspec-lock
           path: .ci-lock
@@ -161,7 +161,7 @@ jobs:
         run: cp generated/build/app/outputs/flutter-apk/app-release.apk HomeClip-Android-v0.5.0.apk
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: HomeClip-Android-v0.5.0
           path: HomeClip-Android-v0.5.0.apk
@@ -198,7 +198,7 @@ jobs:
           Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
 
       - name: Reuse Preflight dependency lock
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: homeclip-pubspec-lock
           path: .ci-lock
@@ -228,7 +228,7 @@ jobs:
             -Force
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: HomeClip-Windows-v0.5.0
           path: HomeClip-Windows-v0.5.0-x64.zip
@@ -263,7 +263,7 @@ jobs:
           cp analysis_options.yaml generated/analysis_options.yaml
 
       - name: Reuse Preflight dependency lock
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: homeclip-pubspec-lock
           path: .ci-lock
@@ -329,7 +329,7 @@ jobs:
           /usr/bin/zip -qry ../HomeClip-iOS-v0.5.0-unsigned.ipa Payload
 
       - name: Upload iOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: HomeClip-iOS-v0.5.0-unsigned
           path: HomeClip-iOS-v0.5.0-unsigned.ipa
