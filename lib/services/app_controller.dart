@@ -88,7 +88,10 @@ class AppController extends ChangeNotifier {
       ClipKind.file => FileType.any,
       ClipKind.text => FileType.any,
     };
-    final result = await FilePicker.platform.pickFiles(type: type, allowMultiple: false);
+    final result = await FilePicker.pickFiles(
+    type: type,
+    allowMultiple: false,
+  );
     if (result == null || result.files.isEmpty) return;
     final picked = result.files.single;
     if (picked.path == null) {
