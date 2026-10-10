@@ -2,84 +2,218 @@ name: Build HomeClip
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Was soll gebaut werden? Erst Preflight wählen, danach bei Erfolg All oder eine Plattform.'
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - all
+          - android
+          - windows
+          - ios
 
 permissions:
   contents: read
 
-jobs:
-  android:
-    name: Android APK
-    runs-on: ubuntu-latest
+concurrency:
+  group: homeclip-build
+  cancel-in-progress: true
 
+env:
+  FLUTTER_VERSION: '3.47.7'
+
+jobs:
+  preflight:
+    name: Preflight (cheap)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up Flutter
+      - name: Set up pinned Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - name: Create Android project on GitHub runner
+      - name: Show Flutter version
+        run: flutter --version
+
+      - name: Resolve dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run unit tests
+        run: flutter test
+
+      - name: Validate platform patch script
+        run: python3 -m py_compile tool/patch_platforms.py
+
+      - name: Verify discovery architecture
+        shell: bash
+        run: |
+          if grep -R "RawDatagramSocket\|scanLan\|255\.255\.255\.255\|discoveryPort" -n lib; then
+            echo "Legacy UDP/subnet discovery code is still present."
+            exit 1
+          fi
+          grep -q "nsd: 5.0.1" pubspec.yaml
+          grep -q "_homeclip._tcp" tool/patch_platforms.py
+          APP_VERSION="$(sed -n 's/^version: \([0-9.]*\)+.*/\1/p' pubspec.yaml)"
+          grep -q "appVersion = '$APP_VERSION'" lib/version.dart || {
+            echo "lib/version.dart does not match pubspec version $APP_VERSION"; exit 1; }
+
+      - name: Dry-run Android patching
+        shell: bash
+        run: |
+          flutter create --platforms=android --org com.homeclip --project-name homeclip .ci-android
+          python3 tool/patch_platforms.py .ci-android
+          grep -q "CHANGE_WIFI_MULTICAST_STATE" .ci-android/android/app/src/main/AndroidManifest.xml
+
+      - name: Dry-run iOS plist patching without a macOS runner
+        shell: bash
+        run: |
+          mkdir -p .ci-ios/ios/Runner
+          cat > .ci-ios/ios/Runner/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>CFBundleName</key><string>HomeClip</string></dict></plist>
+          PLIST
+          python3 tool/patch_platforms.py .ci-ios
+          /usr/bin/python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          p = Path('.ci-ios/ios/Runner/Info.plist')
+          with p.open('rb') as f:
+              data = plistlib.load(f)
+          assert data.get('NSLocalNetworkUsageDescription')
+          assert '_homeclip._tcp' in data.get('NSBonjourServices', [])
+          print('iOS declarations verified.')
+          PY
+
+      - name: Freeze resolved dependency graph
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeclip-pubspec-lock
+          path: pubspec.lock
+          if-no-files-found: error
+          retention-days: 1
+
+  android:
+    name: Android APK
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'android') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up pinned Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Create Android project
         run: flutter create --platforms=android --org com.homeclip --project-name homeclip generated
 
       - name: Copy HomeClip source
         run: |
-          rm -rf generated/lib
+          rm -rf generated/lib generated/test
           cp -R lib generated/lib
+          cp -R test generated/test
           cp pubspec.yaml generated/pubspec.yaml
           cp analysis_options.yaml generated/analysis_options.yaml
 
-      - name: Patch Android networking permissions
+      - name: Reuse Preflight dependency lock
+        uses: actions/download-artifact@v4
+        with:
+          name: homeclip-pubspec-lock
+          path: .ci-lock
+
+      - name: Copy locked dependency graph
+        run: cp .ci-lock/pubspec.lock generated/pubspec.lock
+
+      - name: Patch Android networking
         run: python3 tool/patch_platforms.py generated
 
       - name: Install dependencies
         working-directory: generated
         run: flutter pub get
 
+      - name: Analyze generated Android project
+        working-directory: generated
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
       - name: Build Android APK
         working-directory: generated
         run: flutter build apk --release
 
       - name: Prepare Android artifact
-        run: cp generated/build/app/outputs/flutter-apk/app-release.apk HomeClip-Android.apk
+        run: cp generated/build/app/outputs/flutter-apk/app-release.apk HomeClip-Android-v0.5.0.apk
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-Android
-          path: HomeClip-Android.apk
+          name: HomeClip-Android-v0.5.0
+          path: HomeClip-Android-v0.5.0.apk
           if-no-files-found: error
 
   windows:
     name: Windows 11
+    needs: [preflight, android]
+    if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'windows' || (inputs.target == 'all' && needs.android.result == 'success')) }}
     runs-on: windows-latest
-
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up Flutter
+      - name: Set up pinned Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - name: Create Windows project on GitHub runner
+      - name: Create Windows project
         run: flutter create --platforms=windows --org com.homeclip --project-name homeclip generated
 
       - name: Copy HomeClip source
         shell: pwsh
         run: |
           Remove-Item -Recurse -Force "generated\lib"
+          if (Test-Path "generated\test") { Remove-Item -Recurse -Force "generated\test" }
           Copy-Item -Recurse -Force "lib" "generated\lib"
+          Copy-Item -Recurse -Force "test" "generated\test"
           Copy-Item -Force "pubspec.yaml" "generated\pubspec.yaml"
           Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
+
+      - name: Reuse Preflight dependency lock
+        uses: actions/download-artifact@v4
+        with:
+          name: homeclip-pubspec-lock
+          path: .ci-lock
+
+      - name: Copy locked dependency graph
+        shell: pwsh
+        run: Copy-Item -Force ".ci-lock\pubspec.lock" "generated\pubspec.lock"
 
       - name: Install dependencies
         working-directory: generated
         run: flutter pub get
+
+      - name: Analyze generated Windows project
+        working-directory: generated
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Windows release
         working-directory: generated
@@ -90,47 +224,70 @@ jobs:
         run: |
           Compress-Archive `
             -Path "generated\build\windows\x64\runner\Release\*" `
-            -DestinationPath "HomeClip-Windows-x64.zip" `
+            -DestinationPath "HomeClip-Windows-v0.5.0-x64.zip" `
             -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-Windows
-          path: HomeClip-Windows-x64.zip
+          name: HomeClip-Windows-v0.5.0
+          path: HomeClip-Windows-v0.5.0-x64.zip
           if-no-files-found: error
 
   ios:
     name: iOS unsigned IPA
+    needs: [preflight, windows]
+    if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'ios' || (inputs.target == 'all' && needs.windows.result == 'success')) }}
     runs-on: macos-latest
-
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up Flutter
+      - name: Set up pinned Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      - name: Create iOS project on GitHub runner
+      - name: Create iOS project
         run: flutter create --platforms=ios --org com.homeclip --project-name homeclip generated
 
       - name: Copy HomeClip source
         run: |
-          rm -rf generated/lib
+          rm -rf generated/lib generated/test
           cp -R lib generated/lib
+          cp -R test generated/test
           cp pubspec.yaml generated/pubspec.yaml
           cp analysis_options.yaml generated/analysis_options.yaml
 
-      - name: Patch iOS local-network settings
+      - name: Reuse Preflight dependency lock
+        uses: actions/download-artifact@v4
+        with:
+          name: homeclip-pubspec-lock
+          path: .ci-lock
+
+      - name: Copy locked dependency graph
+        run: cp .ci-lock/pubspec.lock generated/pubspec.lock
+
+      - name: Patch iOS Local Network / Bonjour support
         run: python3 tool/patch_platforms.py generated
+
+      - name: Verify iOS Local Network declaration
+        shell: bash
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" generated/ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" generated/ios/Runner/Info.plist | grep -Fx "_homeclip._tcp"
 
       - name: Install dependencies
         working-directory: generated
         run: flutter pub get
-        
+
+      - name: Analyze generated iOS project
+        working-directory: generated
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
       - name: Configure iOS release
         working-directory: generated
         run: flutter build ios --release --no-codesign --config-only
@@ -153,22 +310,27 @@ jobs:
             -archivePath "$GITHUB_WORKSPACE/generated/build/ios/archive/Runner" \
             archive
 
+      - name: Verify built app permissions
+        shell: bash
+        run: |
+          APP_PLIST="generated/build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" "$APP_PLIST" | grep -Fx "_homeclip._tcp"
+
       - name: Create unsigned IPA
         shell: bash
         run: |
           rm -rf unsigned_ipa
           mkdir -p unsigned_ipa/Payload
-
           cp -R \
             generated/build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app \
             unsigned_ipa/Payload/HomeClip.app
-
           cd unsigned_ipa
-          /usr/bin/zip -qry ../HomeClip-iOS-unsigned.ipa Payload
+          /usr/bin/zip -qry ../HomeClip-iOS-v0.5.0-unsigned.ipa Payload
 
       - name: Upload iOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-iOS-unsigned
-          path: HomeClip-iOS-unsigned.ipa
+          name: HomeClip-iOS-v0.5.0-unsigned
+          path: HomeClip-iOS-v0.5.0-unsigned.ipa
           if-no-files-found: error
