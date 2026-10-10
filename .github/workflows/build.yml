@@ -130,17 +130,39 @@ jobs:
       - name: Install dependencies
         working-directory: generated
         run: flutter pub get
-
-      - name: Build iOS without codesigning
+        
+      - name: Configure iOS release
         working-directory: generated
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --release --no-codesign --config-only
+
+      - name: Build unsigned iOS archive
+        working-directory: generated/ios
+        shell: bash
+        run: |
+          xcrun xcodebuild \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            -archivePath "$GITHUB_WORKSPACE/generated/build/ios/archive/Runner" \
+            archive
 
       - name: Create unsigned IPA
         shell: bash
         run: |
           rm -rf unsigned_ipa
           mkdir -p unsigned_ipa/Payload
-          cp -R generated/build/ios/iphoneos/Runner.app unsigned_ipa/Payload/HomeClip.app
+
+          cp -R \
+            generated/build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app \
+            unsigned_ipa/Payload/HomeClip.app
+
           cd unsigned_ipa
           /usr/bin/zip -qry ../HomeClip-iOS-unsigned.ipa Payload
 
