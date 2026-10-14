@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/app_controller.dart';
+import '../theme/app_theme.dart';
+import '../widgets/glass_surface.dart';
+import '../widgets/homeclip_logo.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key, required this.controller});
@@ -14,93 +17,150 @@ class SetupScreen extends StatefulWidget {
 class _SetupScreenState extends State<SetupScreen> {
   final _keyController = TextEditingController();
   bool _busy = false;
+  bool _obscure = true;
+
+  @override
+  void dispose() {
+    _keyController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(Icons.content_paste_go_rounded, size: 72),
-                  const SizedBox(height: 18),
-                  Text(
-                    'HomeClip',
-                    style: Theme.of(context).textTheme.displaySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Deine manuell befüllte P2P-Ablage im Heimnetz – ohne zentralen Server.',
-                    style: Theme.of(context).textTheme.bodyLarge,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.devices_rounded),
-                      title: const Text('Dieses Gerät'),
-                      subtitle: Text(widget.controller.detectedDeviceName),
-                      trailing: const Icon(Icons.auto_awesome_rounded),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: _keyController,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: InputDecoration(
-                      labelText: 'Netzwerkschlüssel',
-                      hintText: 'Auf allen Geräten identisch',
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        tooltip: 'Aus Zwischenablage',
-                        icon: const Icon(Icons.content_paste_rounded),
-                        onPressed: () async {
-                          final data =
-                              await Clipboard.getData(Clipboard.kTextPlain);
-                          if (data?.text != null) {
-                            _keyController.text = data!.text!.trim();
-                          }
-                        },
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    return GlassBackdrop(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(22, 28, 22, 28),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(30),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppTheme.brandViolet.withValues(alpha: .40),
+                              blurRadius: 48,
+                              offset: const Offset(0, 14),
+                            ),
+                          ],
+                        ),
+                        child: const HomeClipLogo(size: 104),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Der Schlüssel verschlüsselt die Übertragung. Verwende denselben Schlüssel auf jedem Gerät.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 14),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      final key = widget.controller.settingsService
-                          .generateNetworkKey();
-                      setState(() => _keyController.text = key);
-                      await Clipboard.setData(ClipboardData(text: key));
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Neuer Schlüssel erzeugt und kopiert'),
+                    const SizedBox(height: 26),
+                    Text(
+                      'Willkommen bei HomeClip',
+                      style: theme.textTheme.headlineSmall,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Deine private Ablage für Texte, Fotos, Videos und Dateien – '
+                      'direkt zwischen deinen Geräten im Heimnetz.',
+                      style: theme.textTheme.bodyLarge?.copyWith(color: palette.muted),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 24),
+                    const _Feature(
+                      icon: Icons.lock_rounded,
+                      title: 'Verschlüsselt',
+                      text: 'Die Übertragung wird mit deinem Netzwerkschlüssel verschlüsselt.',
+                    ),
+                    const _Feature(
+                      icon: Icons.hub_rounded,
+                      title: 'Ohne Server & Cloud',
+                      text: 'Gleichberechtigte Geräte synchronisieren direkt im WLAN.',
+                    ),
+                    const _Feature(
+                      icon: Icons.back_hand_rounded,
+                      title: 'Nur was du teilst',
+                      text: 'Keine Zwischenablage-Überwachung – du entscheidest.',
+                    ),
+                    const SizedBox(height: 18),
+                    GlassSurface(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.smartphone_rounded, size: 20, color: theme.colorScheme.primary),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  widget.controller.detectedDeviceName,
+                                  style: theme.textTheme.titleMedium,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Text('automatisch erkannt', style: theme.textTheme.labelSmall),
+                            ],
                           ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.key_rounded),
-                    label: const Text('Sicheren Schlüssel erzeugen'),
-                  ),
-                  const SizedBox(height: 14),
-                  FilledButton.icon(
-                    onPressed: _busy ? null : _continue,
-                    icon: const Icon(Icons.wifi_tethering_rounded),
-                    label: Text(_busy ? 'Starte …' : 'Netzwerk verwenden'),
-                  ),
-                ],
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: _keyController,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            obscureText: _obscure,
+                            onSubmitted: (_) => _continue(),
+                            decoration: InputDecoration(
+                              labelText: 'Netzwerkschlüssel',
+                              hintText: 'Auf allen Geräten identisch',
+                              prefixIcon: const Icon(Icons.key_rounded),
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: _obscure ? 'Anzeigen' : 'Verbergen',
+                                    icon: Icon(_obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded),
+                                    onPressed: () => setState(() => _obscure = !_obscure),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Aus Zwischenablage einfügen',
+                                    icon: const Icon(Icons.content_paste_rounded),
+                                    onPressed: _paste,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Mindestens 12 Zeichen. Neu hier? Erzeuge einen Schlüssel und '
+                            'füge ihn auf deinen anderen Geräten ein.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          const SizedBox(height: 14),
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : _generate,
+                            icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                            label: const Text('Sicheren Schlüssel erzeugen'),
+                          ),
+                          const SizedBox(height: 10),
+                          FilledButton.icon(
+                            onPressed: _busy ? null : _continue,
+                            icon: _busy
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.arrow_forward_rounded),
+                            label: Text(_busy ? 'Starte …' : 'Los geht’s'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -109,7 +169,30 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim();
+    if (text != null && text.isNotEmpty) {
+      setState(() => _keyController.text = text);
+    }
+  }
+
+  Future<void> _generate() async {
+    final key = widget.controller.settingsService.generateNetworkKey();
+    setState(() {
+      _keyController.text = key;
+      _obscure = false;
+    });
+    await Clipboard.setData(ClipboardData(text: key));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Neuer Schlüssel erzeugt und kopiert')),
+      );
+    }
+  }
+
   Future<void> _continue() async {
+    if (_busy) return;
     final key = _keyController.text.trim();
     if (key.length < 12) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -123,5 +206,45 @@ class _SetupScreenState extends State<SetupScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+}
+
+class _Feature extends StatelessWidget {
+  const _Feature({required this.icon, required this.title, required this.text});
+
+  final IconData icon;
+  final String title;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary.withValues(alpha: .12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, size: 20, color: theme.colorScheme.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurface)),
+                Text(text, style: theme.textTheme.bodySmall?.copyWith(color: palette.muted)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

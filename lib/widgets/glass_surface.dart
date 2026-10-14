@@ -2,7 +2,12 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-/// Lightweight Liquid-Glass-inspired treatment. No iOS private/native APIs.
+import '../theme/app_theme.dart';
+
+/// Lightweight Liquid-Glass-inspired panel. Pure Flutter, no native APIs.
+///
+/// Use sparingly (headers, sheets, grouped settings): every instance adds a
+/// backdrop blur. List rows use the cheaper [GlassCard].
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
@@ -20,22 +25,25 @@ class GlassSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final fill = tint ?? (dark ? const Color(0xB51C1D27) : const Color(0xD4FFFFFF));
+    final palette = HomeClipPalette.of(context);
+    final fill = tint ?? palette.card;
+    final shape = BorderRadius.circular(radius);
     return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
+      borderRadius: shape,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
         child: DecoratedBox(
           decoration: BoxDecoration(
+            borderRadius: shape,
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [fill.withValues(alpha: dark ? 0.80 : 0.96), fill.withValues(alpha: dark ? 0.56 : 0.70)],
+              colors: [
+                fill,
+                fill.withValues(alpha: fill.a * (dark ? 0.72 : 0.78)),
+              ],
             ),
-            border: Border.all(
-              color: dark ? Colors.white.withValues(alpha: .13) : Colors.white.withValues(alpha: .9),
-            ),
-            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(color: palette.cardBorder),
           ),
           child: Padding(padding: padding, child: child),
         ),
@@ -44,37 +52,156 @@ class GlassSurface extends StatelessWidget {
   }
 }
 
+/// Translucent card without blur, cheap enough for long lists.
+class GlassCard extends StatelessWidget {
+  const GlassCard({
+    super.key,
+    required this.child,
+    this.radius = 18,
+    this.onTap,
+    this.onLongPress,
+    this.highlight,
+  });
+
+  final Widget child;
+  final double radius;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  /// Optional accent used for a subtle glow on hover/focus (desktop).
+  final Color? highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomeClipPalette.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final shape = BorderRadius.circular(radius);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: shape,
+        border: Border.all(color: palette.cardBorder),
+        boxShadow: dark
+            ? null
+            : [
+                BoxShadow(
+                  color: const Color(0xFF1B1F3B).withValues(alpha: 0.06),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          hoverColor: (highlight ?? Theme.of(context).colorScheme.primary)
+              .withValues(alpha: 0.05),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Page background: calm canvas with two soft brand-coloured glows.
 class GlassBackdrop extends StatelessWidget {
   const GlassBackdrop({super.key, required this.child});
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final palette = HomeClipPalette.of(context);
     return Stack(
       fit: StackFit.expand,
       children: [
-        ColoredBox(color: dark ? const Color(0xFF08090D) : const Color(0xFFF1F4FA)),
+        ColoredBox(color: palette.canvas),
         Positioned(
-          right: -110,
-          top: -165,
-          child: IgnorePointer(child: Container(
-            width: 340, height: 340,
-            decoration: BoxDecoration(shape: BoxShape.circle,
-              gradient: RadialGradient(colors: [const Color(0xFF7273DE).withValues(alpha: dark ? .27 : .23), Colors.transparent])),
-          )),
+          right: -140,
+          top: -180,
+          child: _Glow(color: palette.glowA, size: 420),
         ),
         Positioned(
-          left: -160,
-          bottom: -160,
-          child: IgnorePointer(child: Container(
-            width: 380, height: 380,
-            decoration: BoxDecoration(shape: BoxShape.circle,
-              gradient: RadialGradient(colors: [const Color(0xFF3FC3CC).withValues(alpha: dark ? .13 : .19), Colors.transparent])),
-          )),
+          left: -180,
+          bottom: -200,
+          child: _Glow(color: palette.glowB, size: 460),
         ),
         child,
       ],
+    );
+  }
+}
+
+class _Glow extends StatelessWidget {
+  const _Glow({required this.color, required this.size});
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: SizedBox.square(
+        dimension: size,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: RadialGradient(
+              colors: [color, color.withValues(alpha: 0)],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Small uppercase section label used on settings / home screens.
+class SectionLabel extends StatelessWidget {
+  const SectionLabel(this.text, {super.key, this.trailing});
+  final String text;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 18, 6, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              text.toUpperCase(),
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.1,
+              ),
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// Frosted background for app bars, so scrolled content blurs underneath.
+class GlassBarBackground extends StatelessWidget {
+  const GlassBarBackground({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomeClipPalette.of(context);
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: ColoredBox(
+          color: palette.canvas.withValues(alpha: .72),
+          child: const SizedBox.expand(),
+        ),
+      ),
     );
   }
 }

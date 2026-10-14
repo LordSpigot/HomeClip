@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/clip_item.dart';
 import '../models/hlc.dart';
+import '../models/peer.dart';
 import 'device_identity_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
@@ -46,6 +47,23 @@ class AppController extends ChangeNotifier {
   int get peerCount => p2p?.peers.length ?? 0;
   String get networkStatus => p2p?.status ?? 'Noch nicht gestartet';
   bool get scanning => p2p?.scanning ?? false;
+  bool get syncing => p2p?.syncing ?? false;
+  List<PeerEndpoint> get peers => p2p?.peers ?? const <PeerEndpoint>[];
+
+  /// Human label for where an entry was created: this device, a connected
+  /// peer's name, or null when the origin device is currently unknown.
+  String? originLabel(ClipItem item) {
+    final own = settings?.deviceId;
+    if (own != null && item.originDeviceId == own) return 'Dieses Gerät';
+    for (final peer in peers) {
+      if (peer.deviceId == item.originDeviceId) return peer.name;
+    }
+    return null;
+  }
+
+  Future<void> syncNow() async {
+    await p2p?.syncNow();
+  }
 
   ThemeMode get themeMode => switch (settings?.themeMode) {
         'light' => ThemeMode.light,

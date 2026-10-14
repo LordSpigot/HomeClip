@@ -1,108 +1,425 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/clip_item.dart';
 import '../services/app_controller.dart';
+import '../theme/app_theme.dart';
+import '../widgets/clip_actions.dart';
 import '../widgets/clip_card.dart';
+import '../widgets/format.dart';
 import '../widgets/glass_surface.dart';
+import '../widgets/homeclip_logo.dart';
+import 'network_diagnostics_screen.dart';
 import 'settings_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+bool get _isDesktop => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller});
   final AppController controller;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return GlassBackdrop(
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          scrolledUnderElevation: 0,
-          titleSpacing: 20,
-          title: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.layers_rounded, size: 25),
-              const SizedBox(width: 9),
-              Text('HomeClip', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -.6)),
-            ],
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'search');
+  final _keys = FocusScopeNode(debugLabel: 'home-shortcuts');
+  final _pendingDeletes = <String, ClipItem>{};
+  ClipKind? _filter;
+  String _query = '';
+
+  AppController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _search.addListener(() {
+      final q = _search.text.trim().toLowerCase();
+      if (q != _query) setState(() => _query = q);
+    });
+  }
+
+  @override
+  void dispose() {
+    // Commit deletions whose undo snackbar is still visible.
+    for (final item in _pendingDeletes.values) {
+      controller.deleteItem(item);
+    }
+    _pendingDeletes.clear();
+    _search.dispose();
+    _searchFocus.dispose();
+    _keys.dispose();
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------------ data --
+
+  List<ClipItem> get _visible =>
+      controller.items.where((e) => !_pendingDeletes.containsKey(e.id)).toList();
+
+  bool _matches(ClipItem item) {
+    if (_filter != null && item.kind != _filter) return false;
+    if (_query.isEmpty) return true;
+    final haystack = (item.isText ? item.text : item.fileName) ?? '';
+    return haystack.toLowerCase().contains(_query);
+  }
+
+  void _deleteWithUndo(ClipItem item) {
+    setState(() => _pendingDeletes[item.id] = item);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    final label = item.isText ? 'Text' : (item.fileName ?? kindLabel(item.kind));
+    messenger
+        .showSnackBar(
+          SnackBar(
+            content: Text('„${_shorten(label)}“ gelöscht'),
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(label: 'Rückgängig', onPressed: () {}),
           ),
-          actions: [
-            Tooltip(
-              message: '${controller.peerCount} Geräte verbunden',
-              child: Padding(
-                padding: const EdgeInsets.only(right: 2),
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary.withValues(alpha: .10),
-                      borderRadius: BorderRadius.circular(20),
+        )
+        .closed
+        .then((reason) {
+      final pending = _pendingDeletes.remove(item.id);
+      if (pending == null) return;
+      if (reason == SnackBarClosedReason.action) {
+        if (mounted) setState(() {});
+      } else {
+        controller.deleteItem(pending);
+      }
+    });
+  }
+
+  static String _shorten(String s) {
+    final flat = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return flat.length <= 28 ? flat : '${flat.substring(0, 27)}…';
+  }
+
+  // ------------------------------------------------------------- shortcuts --
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    final mod = keyboard.isControlPressed || keyboard.isMetaPressed;
+    final key = event.logicalKey;
+    final typing = _searchFocus.hasFocus;
+    if (mod && key == LogicalKeyboardKey.keyF) {
+      _searchFocus.requestFocus();
+      _search.selection = TextSelection(baseOffset: 0, extentOffset: _search.text.length);
+      return KeyEventResult.handled;
+    }
+    if (mod && key == LogicalKeyboardKey.keyN) {
+      _textSheet();
+      return KeyEventResult.handled;
+    }
+    if (mod && key == LogicalKeyboardKey.keyV && !typing) {
+      _startAdd();
+      return KeyEventResult.handled;
+    }
+    if ((mod && key == LogicalKeyboardKey.keyR) || key == LogicalKeyboardKey.f5) {
+      controller.syncNow();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape && (typing || _query.isNotEmpty || _filter != null)) {
+      _search.clear();
+      setState(() => _filter = null);
+      _searchFocus.unfocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  // ----------------------------------------------------------------- build --
+
+  @override
+  Widget build(BuildContext context) {
+    final all = _visible;
+    final items = all.where(_matches).toList();
+    final topInset = MediaQuery.paddingOf(context).top;
+
+    return FocusScope(
+      node: _keys,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: GlassBackdrop(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: RefreshIndicator(
+            edgeOffset: topInset + 64,
+            onRefresh: controller.syncNow,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                _appBar(context),
+                SliverToBoxAdapter(child: _centered(_toolbar(context, all))),
+                if (items.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _EmptyState(
+                      filtered: all.isNotEmpty,
+                      onReset: () {
+                        _search.clear();
+                        setState(() => _filter = null);
+                      },
                     ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.circle, size: 8, color: controller.peerCount > 0 ? const Color(0xFF53C9A0) : theme.colorScheme.outline),
-                      const SizedBox(width: 7),
-                      Text('${controller.peerCount}', style: theme.textTheme.labelLarge),
-                    ]),
-                  ),
-                ),
-              ),
-            ),
-            IconButton(tooltip: 'Synchronisieren', onPressed: () => controller.p2p?.syncNow(), icon: const Icon(Icons.sync_rounded)),
-            IconButton(tooltip: 'Einstellungen', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(controller: controller))), icon: const Icon(Icons.tune_rounded)),
-            const SizedBox(width: 7),
-          ],
-        ),
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                  child: GlassSurface(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                    child: Row(children: [
-                      Icon(Icons.lock_outline_rounded, size: 17, color: theme.colorScheme.primary),
-                      const SizedBox(width: 10),
-                      Expanded(child: Text('Private Ablage  ·  ${controller.items.length} Einträge', style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600))),
-                      Text('Neueste zuerst', style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                    ]),
-                  ),
-                ),
-                Expanded(
-                  child: controller.items.isEmpty
-                      ? const _EmptyState()
-                      : RefreshIndicator(
-                          onRefresh: () => controller.p2p?.syncNow() ?? Future<void>.value(),
-                          child: ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(14, 2, 14, 115),
-                            itemCount: controller.items.length,
-                            itemBuilder: (_, i) => Padding(
-                              padding: const EdgeInsets.only(bottom: 7),
-                              child: ClipCard(item: controller.items[i], controller: controller),
-                            ),
-                          ),
-                        ),
-                ),
+                  )
+                else
+                  ..._sections(items),
+                const SliverToBoxAdapter(child: SizedBox(height: 120)),
               ],
             ),
           ),
-        ),
-        floatingActionButton: FloatingActionButton.extended(
-          tooltip: 'Neuen Eintrag hinzufügen',
-          onPressed: () => _startAdd(context),
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('Hinzufügen'),
+          floatingActionButton: FloatingActionButton.extended(
+            tooltip: _isDesktop ? 'Neuer Eintrag (Strg+V / Strg+N)' : 'Neuen Eintrag hinzufügen',
+            onPressed: _startAdd,
+            icon: const Icon(Icons.add_rounded),
+            label: const Text('Hinzufügen'),
+          ),
         ),
       ),
     );
   }
 
-  Future<void> _startAdd(BuildContext context) async {
+  /// Keeps content at a comfortable reading width on tablets and Windows.
+  Widget _centered(Widget child) => Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 860),
+          child: child,
+        ),
+      );
+
+  Widget _appBar(BuildContext context) {
+    return SliverAppBar(
+      pinned: true,
+      toolbarHeight: 64,
+      automaticallyImplyLeading: false,
+      backgroundColor: Colors.transparent,
+      flexibleSpace: const GlassBarBackground(),
+      titleSpacing: 0,
+      title: _centered(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Row(
+            children: [
+              // Scales down instead of overflowing on very narrow phones.
+              const Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: HomeClipWordmark(logoSize: 32),
+                  ),
+                ),
+              ),
+              _PeerPill(
+                count: controller.peerCount,
+                starting: controller.networkStarting,
+                onTap: _showPeers,
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: _isDesktop ? 'Synchronisieren (F5)' : 'Synchronisieren',
+                onPressed: controller.syncing ? null : controller.syncNow,
+                icon: controller.syncing
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync_rounded),
+              ),
+              IconButton(
+                tooltip: 'Einstellungen',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => SettingsScreen(controller: controller),
+                  ),
+                ),
+                icon: const Icon(Icons.tune_rounded),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _toolbar(BuildContext context, List<ClipItem> all) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    final counts = <ClipKind, int>{};
+    for (final item in all) {
+      counts[item.kind] = (counts[item.kind] ?? 0) + 1;
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
+            child: Row(
+              children: [
+                Icon(Icons.lock_rounded, size: 14, color: palette.online),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Privat & verschlüsselt  ·  ${all.length} ${all.length == 1 ? 'Eintrag' : 'Einträge'}',
+                    style: theme.textTheme.labelMedium?.copyWith(color: palette.muted),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextField(
+            controller: _search,
+            focusNode: _searchFocus,
+            textInputAction: TextInputAction.search,
+            onTapOutside: (_) => _searchFocus.unfocus(),
+            decoration: InputDecoration(
+              hintText: 'Ablage durchsuchen',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      tooltip: 'Suche leeren',
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: _search.clear,
+                    )
+                  : (_isDesktop
+                      ? Padding(
+                          padding: const EdgeInsets.only(right: 14),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text('Strg F', style: theme.textTheme.labelSmall),
+                          ),
+                        )
+                      : null),
+            ),
+          ),
+          if (all.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _chip(
+                    label: 'Alle',
+                    count: all.length,
+                    selected: _filter == null,
+                    onTap: () => setState(() => _filter = null),
+                  ),
+                  for (final kind in ClipKind.values)
+                    if ((counts[kind] ?? 0) > 0 || _filter == kind)
+                      _chip(
+                        label: kindPlural(kind),
+                        count: counts[kind] ?? 0,
+                        icon: kindIcon(kind),
+                        color: palette.kind(kind),
+                        selected: _filter == kind,
+                        onTap: () => setState(() => _filter = _filter == kind ? null : kind),
+                      ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _chip({
+    required String label,
+    required int count,
+    required bool selected,
+    required VoidCallback onTap,
+    IconData? icon,
+    Color? color,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        selected: selected,
+        onSelected: (_) => onTap(),
+        avatar: icon == null ? null : Icon(icon, size: 16, color: color),
+        label: Text.rich(
+          TextSpan(
+            text: label,
+            children: [
+              TextSpan(
+                text: '  $count',
+                style: TextStyle(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _sections(List<ClipItem> items) {
+    // Insertion-ordered map: one section per bucket even if clocks of
+    // different devices make the sort order slightly non-monotonic.
+    final groups = <String, List<ClipItem>>{};
+    final now = DateTime.now();
+    for (final item in items) {
+      groups.putIfAbsent(dayBucket(item.createdAt.toLocal(), now: now), () => <ClipItem>[]).add(item);
+    }
+    final slivers = <Widget>[];
+    for (final group in groups.entries) {
+      slivers.add(
+        SliverToBoxAdapter(
+          child: _centered(
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: SectionLabel(
+                group.key,
+                trailing: Text(
+                  '${group.value.length}',
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      slivers.add(
+        SliverList.builder(
+          itemCount: group.value.length,
+          itemBuilder: (context, index) {
+            final item = group.value[index];
+            return _centered(
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                child: Dismissible(
+                  key: ValueKey('clip-${item.id}'),
+                  direction: DismissDirection.endToStart,
+                  background: const _DeleteBackground(),
+                  onDismissed: (_) => _deleteWithUndo(item),
+                  child: ClipCard(
+                    key: ValueKey('card-${item.id}'),
+                    item: item,
+                    controller: controller,
+                    onDelete: () => _deleteWithUndo(item),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+    return slivers;
+  }
+
+  // ------------------------------------------------------------- adding ----
+
+  Future<void> _startAdd() async {
     // Clipboard access is strictly user-initiated, never observed in background.
     String? clipboardText;
     try {
@@ -110,156 +427,545 @@ class HomeScreen extends StatelessWidget {
     } on PlatformException {
       // iOS clipboard restrictions or a non-text clipboard: fall back to picker.
     }
-    if (!context.mounted) return;
+    if (!mounted) return;
     final value = clipboardText?.trim();
     if (value == null || value.isEmpty) {
-      await _showChoices(context);
+      await _showChoices();
       return;
     }
     final choice = await showModalBottomSheet<_AddChoice>(
       context: context,
-      showDragHandle: true,
       isScrollControlled: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 8, 22, 20),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('Zwischenablage gefunden', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 7),
-            const Text('Soll dieser Text zu HomeClip hinzugefügt und mit deinen Geräten synchronisiert werden?'),
-            const SizedBox(height: 14),
-            GlassSurface(
-              padding: const EdgeInsets.all(14),
-              child: Text(value, maxLines: 4, overflow: TextOverflow.ellipsis),
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.content_paste_rounded, color: theme.colorScheme.primary),
+                    const SizedBox(width: 10),
+                    Text('Zwischenablage gefunden', style: theme.textTheme.titleLarge),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Soll dieser Text zu HomeClip hinzugefügt und mit deinen Geräten synchronisiert werden?',
+                  style: theme.textTheme.bodyMedium?.copyWith(color: HomeClipPalette.of(sheetContext).muted),
+                ),
+                const SizedBox(height: 14),
+                GlassSurface(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(value, maxLines: 5, overflow: TextOverflow.ellipsis),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  autofocus: true,
+                  onPressed: () => Navigator.pop(sheetContext, _AddChoice.clipboard),
+                  icon: const Icon(Icons.check_rounded, size: 20),
+                  label: const Text('Ja, zur Ablage hinzufügen'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.pop(sheetContext, _AddChoice.other),
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+                  label: const Text('Anderen Inhalt auswählen'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(sheetContext),
+                  child: const Text('Abbrechen'),
+                ),
+              ],
             ),
-            const SizedBox(height: 15),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(sheetContext, _AddChoice.clipboard),
-              icon: const Icon(Icons.send_rounded, size: 18),
-              label: const Text('Ja, zur Ablage hinzufügen'),
-            ),
-            TextButton.icon(
-              onPressed: () => Navigator.pop(sheetContext, _AddChoice.other),
-              icon: const Icon(Icons.add_circle_outline),
-              label: const Text('Anderen Inhalt auswählen'),
-            ),
-            TextButton(onPressed: () => Navigator.pop(sheetContext), child: const Text('Abbrechen')),
-          ]),
-        ),
-      ),
+          ),
+        );
+      },
     );
-    if (!context.mounted) return;
+    if (!mounted) return;
     if (choice == _AddChoice.clipboard) {
-      try {
+      await _guard(() async {
         await controller.addText(value);
-        if (context.mounted) _feedback(context, 'Zur Ablage hinzugefügt');
-      } catch (e) {
-        if (context.mounted) _feedback(context, '$e');
-      }
+        if (mounted) ClipActions.notify(context, 'Zur Ablage hinzugefügt');
+      });
     } else if (choice == _AddChoice.other) {
-      await _showChoices(context);
+      await _showChoices();
     }
   }
 
-  Future<void> _showChoices(BuildContext context) async {
-    await showModalBottomSheet<void>(
+  Future<void> _showChoices() async {
+    final kind = await showModalBottomSheet<ClipKind>(
       context: context,
-      showDragHandle: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            ListTile(title: Text('Zur Ablage hinzufügen', style: Theme.of(context).textTheme.titleMedium)),
-            ListTile(leading: const Icon(Icons.edit_note_rounded), title: const Text('Text schreiben'), onTap: () {
-              Navigator.pop(sheetContext);
-              _textDialog(context);
-            }),
-            ListTile(leading: const Icon(Icons.image_outlined), title: const Text('Foto auswählen'), onTap: () {
-              Navigator.pop(sheetContext);
-              _guard(context, () => controller.pickAndAdd(ClipKind.image));
-            }),
-            ListTile(leading: const Icon(Icons.movie_outlined), title: const Text('Video auswählen'), onTap: () {
-              Navigator.pop(sheetContext);
-              _guard(context, () => controller.pickAndAdd(ClipKind.video));
-            }),
-            ListTile(leading: const Icon(Icons.attach_file_rounded), title: const Text('Datei auswählen'), onTap: () {
-              Navigator.pop(sheetContext);
-              _guard(context, () => controller.pickAndAdd(ClipKind.file));
-            }),
-          ]),
-        ),
-      ),
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final palette = HomeClipPalette.of(sheetContext);
+        Widget tile(ClipKind kind, String label, String hint) {
+          final color = palette.kind(kind);
+          return GlassCard(
+            highlight: color,
+            onTap: () => Navigator.pop(sheetContext, kind),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: .15),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(kindIcon(kind), color: color, size: 22),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(label, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurface)),
+                  const SizedBox(height: 2),
+                  Text(hint, style: theme.textTheme.labelSmall, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 14),
+                  child: Text('Zur Ablage hinzufügen', style: theme.textTheme.titleLarge),
+                ),
+                Row(
+                  children: [
+                    Expanded(child: tile(ClipKind.text, 'Text', 'Notiz, Link, Code')),
+                    const SizedBox(width: 10),
+                    Expanded(child: tile(ClipKind.image, 'Foto', 'Aus der Galerie')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: tile(ClipKind.video, 'Video', 'Große Dateien auf Abruf')),
+                    const SizedBox(width: 10),
+                    Expanded(child: tile(ClipKind.file, 'Datei', 'PDF, ZIP, alles')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
+    if (!mounted || kind == null) return;
+    if (kind == ClipKind.text) {
+      await _textSheet();
+    } else {
+      await _guard(() => controller.pickAndAdd(kind));
+    }
   }
 
-  Future<void> _textDialog(BuildContext context) async {
+  Future<void> _textSheet() async {
     final input = TextEditingController();
     try {
-      await showDialog<void>(
+      final text = await showModalBottomSheet<String>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Text hinzufügen'),
-          content: TextField(
-            controller: input,
-            autofocus: true,
-            minLines: 3,
-            maxLines: 10,
-            decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Dein Text …'),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Abbrechen')),
-            FilledButton.icon(
-              icon: const Icon(Icons.send_rounded, size: 18),
-              onPressed: () async {
-                final value = input.text.trim();
-                if (value.isEmpty) return;
-                try {
-                  await controller.addText(value);
-                  if (dialogContext.mounted) Navigator.pop(dialogContext);
-                } catch (e) {
-                  if (dialogContext.mounted) _feedback(dialogContext, '$e');
-                }
-              },
-              label: const Text('Hinzufügen'),
+        isScrollControlled: true,
+        builder: (sheetContext) {
+          final theme = Theme.of(sheetContext);
+          void submit() {
+            final value = input.text.trim();
+            if (value.isNotEmpty) Navigator.pop(sheetContext, value);
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetContext).bottom),
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Text hinzufügen', style: theme.textTheme.titleLarge),
+                    const SizedBox(height: 14),
+                    CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(LogicalKeyboardKey.enter, control: true): submit,
+                        const SingleActivator(LogicalKeyboardKey.enter, meta: true): submit,
+                      },
+                      child: TextField(
+                        controller: input,
+                        autofocus: true,
+                        minLines: 4,
+                        maxLines: 12,
+                        decoration: const InputDecoration(hintText: 'Notiz, Link oder Code …'),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: submit,
+                      icon: const Icon(Icons.send_rounded, size: 18),
+                      label: Text(_isDesktop ? 'Hinzufügen  (Strg+Enter)' : 'Hinzufügen'),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ],
-        ),
+          );
+        },
       );
+      if (text != null && mounted) {
+        await _guard(() => controller.addText(text));
+      }
     } finally {
       input.dispose();
     }
   }
 
-  Future<void> _guard(BuildContext context, Future<void> Function() action) async {
+  Future<void> _showPeers() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) => ListenableBuilder(
+        listenable: controller,
+        builder: (sheetContext, _) {
+          final theme = Theme.of(sheetContext);
+          final palette = HomeClipPalette.of(sheetContext);
+          final peers = controller.peers;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                    child: Text('Geräte im Heimnetz', style: theme.textTheme.titleLarge),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                    child: Text(controller.networkStatus, style: theme.textTheme.bodySmall),
+                  ),
+                  ListTile(
+                    leading: Icon(Icons.smartphone_rounded, color: theme.colorScheme.primary),
+                    title: Text(controller.settings?.deviceName ?? 'Dieses Gerät'),
+                    subtitle: const Text('Dieses Gerät'),
+                  ),
+                  for (final peer in peers)
+                    ListTile(
+                      leading: Icon(Icons.devices_rounded, color: palette.online),
+                      title: Text(peer.name),
+                      subtitle: Text('${peer.host}:${peer.port}'),
+                      trailing: Icon(Icons.circle, size: 10, color: palette.online),
+                    ),
+                  if (peers.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: Text(
+                        'Noch keine weiteren Geräte gefunden. Öffne HomeClip auf einem anderen '
+                        'Gerät im selben WLAN mit demselben Netzwerkschlüssel.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => NetworkDiagnosticsScreen(controller: controller),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.radar_rounded, size: 18),
+                          label: const Text('Diagnose'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: controller.syncing ? null : controller.syncNow,
+                          icon: const Icon(Icons.sync_rounded, size: 18),
+                          label: const Text('Synchronisieren'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _guard(Future<void> Function() action) async {
     try {
       await action();
     } catch (e) {
-      if (context.mounted) _feedback(context, '$e');
+      if (mounted) ClipActions.notify(context, '$e');
     }
-  }
-
-  void _feedback(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 }
 
 enum _AddChoice { clipboard, other }
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState();
+class _PeerPill extends StatelessWidget {
+  const _PeerPill({required this.count, required this.starting, required this.onTap});
+
+  final int count;
+  final bool starting;
+  final VoidCallback onTap;
+
   @override
   Widget build(BuildContext context) {
-    return Center(child: Padding(
-      padding: const EdgeInsets.all(30),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(Icons.inbox_outlined, size: 52),
-        const SizedBox(height: 14),
-        Text('Deine Ablage ist leer', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: 8),
-        const Text('Nur Inhalte, die du ausdrücklich hinzufügst, werden synchronisiert.', textAlign: TextAlign.center),
-      ]),
-    ));
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    final online = count > 0;
+    final color = online ? palette.online : palette.muted;
+    final label = starting ? '…' : '$count';
+    return Tooltip(
+      message: online ? '$count ${count == 1 ? 'Gerät' : 'Geräte'} verbunden' : 'Keine Geräte verbunden',
+      child: Material(
+        color: color.withValues(alpha: .12),
+        shape: StadiumBorder(side: BorderSide(color: color.withValues(alpha: .25))),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _PulseDot(color: color, active: online),
+                const SizedBox(width: 7),
+                Icon(Icons.devices_rounded, size: 15, color: color),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: theme.textTheme.labelLarge?.copyWith(color: color, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Softly pulsing status dot (static when offline).
+class _PulseDot extends StatefulWidget {
+  const _PulseDot({required this.color, required this.active});
+  final Color color;
+  final bool active;
+
+  @override
+  State<_PulseDot> createState() => _PulseDotState();
+}
+
+class _PulseDotState extends State<_PulseDot> with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1600),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_PulseDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _sync();
+  }
+
+  void _sync() {
+    // No endless animation in tests or with reduced motion.
+    final reduce = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
+    if (widget.active && !reduce) {
+      _pulse.repeat();
+    } else {
+      _pulse
+        ..stop()
+        ..value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.square(
+      dimension: 10,
+      child: AnimatedBuilder(
+        animation: _pulse,
+        builder: (context, _) {
+          final t = _pulse.value;
+          return Stack(
+            alignment: Alignment.center,
+            children: [
+              if (widget.active)
+                Container(
+                  width: 6 + 8 * t,
+                  height: 6 + 8 * t,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.color.withValues(alpha: .45 * (1 - t)),
+                  ),
+                ),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: widget.color),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DeleteBackground extends StatelessWidget {
+  const _DeleteBackground();
+
+  @override
+  Widget build(BuildContext context) {
+    final danger = HomeClipPalette.of(context).danger;
+    return Container(
+      alignment: Alignment.centerRight,
+      padding: const EdgeInsets.only(right: 22),
+      decoration: BoxDecoration(
+        color: danger.withValues(alpha: .16),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Löschen', style: TextStyle(color: danger, fontWeight: FontWeight.w700)),
+          const SizedBox(width: 8),
+          Icon(Icons.delete_outline_rounded, color: danger),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.filtered, required this.onReset});
+
+  final bool filtered;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 24, 32, 48),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (filtered)
+                Icon(Icons.search_off_rounded, size: 56, color: palette.muted)
+              else
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppTheme.brandViolet.withValues(alpha: .35),
+                        blurRadius: 60,
+                        spreadRadius: 4,
+                      ),
+                    ],
+                  ),
+                  child: const HomeClipLogo(size: 88),
+                ),
+              const SizedBox(height: 22),
+              Text(
+                filtered ? 'Keine Treffer' : 'Deine Ablage ist leer',
+                style: theme.textTheme.titleLarge,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                filtered
+                    ? 'Kein Eintrag passt zu Suche oder Filter.'
+                    : 'Nur Inhalte, die du ausdrücklich hinzufügst, werden mit deinen Geräten synchronisiert.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(color: palette.muted),
+              ),
+              const SizedBox(height: 18),
+              if (filtered)
+                OutlinedButton.icon(
+                  onPressed: onReset,
+                  icon: const Icon(Icons.filter_alt_off_rounded, size: 18),
+                  label: const Text('Filter zurücksetzen'),
+                )
+              else
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    const _Hint(icon: Icons.add_rounded, text: 'Hinzufügen antippen'),
+                    if (_isDesktop) const _Hint(icon: Icons.keyboard_rounded, text: 'Strg + V'),
+                    const _Hint(icon: Icons.swipe_left_rounded, text: 'Wischen zum Löschen'),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Hint extends StatelessWidget {
+  const _Hint({required this.icon, required this.text});
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomeClipPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: palette.cardBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: palette.muted),
+          const SizedBox(width: 6),
+          Text(text, style: Theme.of(context).textTheme.labelSmall),
+        ],
+      ),
+    );
   }
 }

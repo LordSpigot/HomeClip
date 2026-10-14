@@ -65,6 +65,7 @@ class P2PService {
 
   int get localPort => _server?.port ?? 0;
   bool get scanning => _discovering;
+  bool get syncing => _syncing;
   bool get started => _started;
   List<PeerEndpoint> get peers => _peers.values.toList(growable: false);
 
@@ -499,6 +500,7 @@ class P2PService {
   Future<void> syncNow() async {
     if (_syncing || !_started) return;
     _syncing = true;
+    onChanged();
     try {
       for (final peer in peers) {
         try {

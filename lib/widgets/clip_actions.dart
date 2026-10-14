@@ -1,0 +1,106 @@
+import 'dart:io';
+
+import 'package:cross_file/cross_file.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../models/clip_item.dart';
+import '../services/app_controller.dart';
+import '../services/export_service.dart';
+
+/// User-initiated actions on a clip, shared by list cards, the detail sheet
+/// and the media viewer so every surface behaves identically.
+class ClipActions {
+  const ClipActions(this.controller, this.item);
+
+  final AppController controller;
+  final ClipItem item;
+
+  String? get payload => controller.storage.payloadPath(item);
+
+  bool get isAvailable {
+    if (item.isText) return true;
+    final path = payload;
+    return path != null && File(path).existsSync();
+  }
+
+  bool get canSaveToPhotos =>
+      !item.isText &&
+      (item.kind == ClipKind.image || item.kind == ClipKind.video) &&
+      (Platform.isIOS || Platform.isAndroid);
+
+  static void notify(BuildContext context, String message, {SnackBarAction? action}) {
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message), action: action));
+  }
+
+  Future<void> _guard(BuildContext context, Future<void> Function() task) async {
+    try {
+      await task();
+    } catch (e) {
+      if (context.mounted) notify(context, 'Fehler: ${_clean(e)}');
+    }
+  }
+
+  static String _clean(Object e) =>
+      '$e'.replaceFirst(RegExp(r'^(Bad state|Exception|Unsupported operation): '), '');
+
+  /// Global rect of [context]'s render box - required by the iPad share popover.
+  static Rect? originOf(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is RenderBox && box.hasSize) {
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+    return null;
+  }
+
+  Future<bool> copy(BuildContext context) async {
+    var ok = false;
+    await _guard(context, () async {
+      await controller.copyText(item);
+      await HapticFeedback.lightImpact();
+      ok = true;
+    });
+    return ok;
+  }
+
+  Future<void> download(BuildContext context) => _guard(context, () async {
+        await controller.downloadItem(item);
+        if (context.mounted) notify(context, 'Auf dieses Gerät geladen');
+      });
+
+  Future<void> saveAs(BuildContext context) => _guard(context, () async {
+        final saved = await ExportService(controller.storage).saveAsFile(item);
+        if (saved && context.mounted) notify(context, 'Datei gespeichert');
+      });
+
+  Future<void> saveToPhotos(BuildContext context) => _guard(context, () async {
+        await ExportService(controller.storage).saveToPhotos(item);
+        if (context.mounted) notify(context, 'In Fotos gesichert');
+      });
+
+  Future<void> share(BuildContext context) => _guard(context, () async {
+        final origin = originOf(context);
+        if (item.isText) {
+          final text = item.text ?? '';
+          if (text.trim().isEmpty) return;
+          await SharePlus.instance.share(
+            ShareParams(text: text, sharePositionOrigin: origin),
+          );
+          return;
+        }
+        final path = payload;
+        if (path == null) return;
+        final name = item.fileName;
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(path)],
+            text: (name == null || name.trim().isEmpty) ? null : name,
+            sharePositionOrigin: origin,
+          ),
+        );
+      });
+}

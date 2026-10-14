@@ -1,4 +1,7 @@
-#define AppVersion "0.5.0"
+; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
+#ifndef AppVersion
+#define AppVersion "0.6.0"
+#endif
 #define AppName "HomeClip"
 #define BuildOutput "..\generated\build\windows\x64\runner\Release"
 
@@ -11,8 +14,9 @@ AppPublisher=HomeClip
 DefaultDirName={autopf}\HomeClip
 DefaultGroupName=HomeClip
 UninstallDisplayIcon={app}\homeclip.exe
+SetupIconFile=..\branding\platform\windows\runner\resources\app_icon.ico
 OutputDir=..
-OutputBaseFilename=HomeClip-Windows-Setup-v0.5.0
+OutputBaseFilename=HomeClip-Windows-Setup-v{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
