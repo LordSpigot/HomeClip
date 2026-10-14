@@ -45,7 +45,9 @@ class SettingsService {
   static const _themeModeKey = 'theme_mode';
   static const _autoDownloadKey = 'auto_download_bytes';
 
-  final SharedPreferencesAsync _prefs = SharedPreferencesAsync();
+  // Initialize the platform-backed preferences only when settings are used.
+  // Widget-only tests can create a controller without touching native plugins.
+  late final SharedPreferencesAsync _prefs = SharedPreferencesAsync();
 
   Future<AppSettings?> load() async {
     var deviceId = await _prefs.getString(_deviceIdKey);
