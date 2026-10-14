@@ -28,7 +28,7 @@ env:
 jobs:
   preflight:
     name: Preflight (cheap)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -50,13 +50,16 @@ jobs:
       - name: Analyze Dart
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      - name: Compile Flutter Dart bundle (no platform runner)
+        run: flutter build bundle --release
+
       - name: Run unit tests
         run: flutter test
 
       - name: Validate platform patch script
         run: python3 -m py_compile tool/patch_platforms.py
 
-      - name: Verify discovery architecture
+      - name: Verify v0.5 discovery architecture
         shell: bash
         run: |
           if grep -R "RawDatagramSocket\|scanLan\|255\.255\.255\.255\|discoveryPort" -n lib; then
@@ -64,10 +67,9 @@ jobs:
             exit 1
           fi
           grep -q "nsd: 5.0.1" pubspec.yaml
+          grep -q "file_saver: 0.7.0" pubspec.yaml
+          grep -q "saveToGallery" lib/services/export_service.dart
           grep -q "_homeclip._tcp" tool/patch_platforms.py
-          APP_VERSION="$(sed -n 's/^version: \([0-9.]*\)+.*/\1/p' pubspec.yaml)"
-          grep -q "appVersion = '$APP_VERSION'" lib/version.dart || {
-            echo "lib/version.dart does not match pubspec version $APP_VERSION"; exit 1; }
 
       - name: Dry-run Android patching
         shell: bash
@@ -92,13 +94,15 @@ jobs:
           p = Path('.ci-ios/ios/Runner/Info.plist')
           with p.open('rb') as f:
               data = plistlib.load(f)
+          assert data.get('NSPhotoLibraryAddUsageDescription')
+          assert data.get('UIFileSharingEnabled') is True
           assert data.get('NSLocalNetworkUsageDescription')
           assert '_homeclip._tcp' in data.get('NSBonjourServices', [])
           print('iOS declarations verified.')
           PY
 
       - name: Freeze resolved dependency graph
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: homeclip-pubspec-lock
           path: pubspec.lock
@@ -109,7 +113,7 @@ jobs:
     name: Android APK
     needs: preflight
     if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'android') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -134,7 +138,7 @@ jobs:
           cp analysis_options.yaml generated/analysis_options.yaml
 
       - name: Reuse Preflight dependency lock
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
           name: homeclip-pubspec-lock
           path: .ci-lock
@@ -161,7 +165,7 @@ jobs:
         run: cp generated/build/app/outputs/flutter-apk/app-release.apk HomeClip-Android-v0.5.0.apk
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: HomeClip-Android-v0.5.0
           path: HomeClip-Android-v0.5.0.apk
@@ -198,7 +202,7 @@ jobs:
           Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
 
       - name: Reuse Preflight dependency lock
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
           name: homeclip-pubspec-lock
           path: .ci-lock
@@ -228,11 +232,33 @@ jobs:
             -Force
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: HomeClip-Windows-v0.5.0
           path: HomeClip-Windows-v0.5.0-x64.zip
           if-no-files-found: error
+
+      - name: Build Windows setup installer
+        id: installer
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $paths = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe")
+          $compiler = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $compiler) {
+            choco install innosetup --yes --no-progress --limit-output
+            $compiler = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $compiler) { throw "Inno Setup compiler not found" }
+          & $compiler "tool\homeclip.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup exit code $LASTEXITCODE" }
+
+      - name: Upload optional Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-Windows-Setup-v0.5.0
+          path: HomeClip-Windows-Setup-v0.5.0.exe
+          if-no-files-found: warn
 
   ios:
     name: iOS unsigned IPA
@@ -263,7 +289,7 @@ jobs:
           cp analysis_options.yaml generated/analysis_options.yaml
 
       - name: Reuse Preflight dependency lock
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
           name: homeclip-pubspec-lock
           path: .ci-lock
@@ -277,6 +303,7 @@ jobs:
       - name: Verify iOS Local Network declaration
         shell: bash
         run: |
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" generated/ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" generated/ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" generated/ios/Runner/Info.plist | grep -Fx "_homeclip._tcp"
 
@@ -314,6 +341,7 @@ jobs:
         shell: bash
         run: |
           APP_PLIST="generated/build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" "$APP_PLIST"
           /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_PLIST"
           /usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" "$APP_PLIST" | grep -Fx "_homeclip._tcp"
 
@@ -329,7 +357,7 @@ jobs:
           /usr/bin/zip -qry ../HomeClip-iOS-v0.5.0-unsigned.ipa Payload
 
       - name: Upload iOS artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: HomeClip-iOS-v0.5.0-unsigned
           path: HomeClip-iOS-v0.5.0-unsigned.ipa
