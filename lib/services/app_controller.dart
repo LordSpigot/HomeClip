@@ -33,7 +33,6 @@ class AppController extends ChangeNotifier {
   String? lastError;
   String detectedDeviceName = 'HomeClip-Gerät';
   String? lastManualConnection;
-  DateTime? _backgroundSince;
 
   String get discoveryDiagnostic =>
       p2p?.diagnosticSummary ?? 'Netzwerk noch nicht gestartet';
@@ -47,24 +46,6 @@ class AppController extends ChangeNotifier {
   int get peerCount => p2p?.peers.length ?? 0;
   String get networkStatus => p2p?.status ?? 'Noch nicht gestartet';
   bool get scanning => p2p?.scanning ?? false;
-  bool get syncing => p2p?.syncing ?? false;
-
-  bool isDownloading(ClipItem item) => p2p?.isDownloading(item.id) ?? false;
-  double? downloadProgress(ClipItem item) => p2p?.downloadProgress(item.id);
-
-  /// Human name of the device that created [item], when known.
-  String? originLabel(ClipItem item) {
-    if (settings != null && item.originDeviceId == settings!.deviceId) {
-      return 'Dieses Gerät';
-    }
-    return p2p?.deviceNameFor(item.originDeviceId);
-  }
-
-  static String describeError(Object error) {
-    if (error is FormatException) return error.message;
-    if (error is StateError) return error.message;
-    return '$error';
-  }
 
   ThemeMode get themeMode => switch (settings?.themeMode) {
         'light' => ThemeMode.light,
@@ -126,7 +107,6 @@ class AppController extends ChangeNotifier {
     settings = settings!.copyWith(deviceName: detectedDeviceName);
     await settingsService.save(settings!);
     // DNS-SD service identity stays stable; the human name is exchanged in the handshake.
-    p2p?.updateSettings(settings!);
     notifyListeners();
   }
 
@@ -144,7 +124,7 @@ class AppController extends ChangeNotifier {
       await service.start();
       lastError = null;
     } catch (e) {
-      lastError = 'Netzwerk konnte nicht gestartet werden: ${describeError(e)}';
+      lastError = 'P2P konnte nicht gestartet werden: $e';
       p2p = null;
     }
     notifyListeners();
@@ -158,11 +138,9 @@ class AppController extends ChangeNotifier {
       throw StateError(lastError ?? 'P2P-Netzwerk konnte nicht gestartet werden.');
     }
     try {
-      return await p2p!.discoverNow().timeout(const Duration(seconds: 12));
+      return await p2p!.discoverNow().timeout(const Duration(seconds: 6));
     } on TimeoutException {
-      throw StateError(
-        'Prüfung nach 12 Sekunden abgebrochen. Die Suche läuft im Hintergrund weiter.',
-      );
+      throw StateError('Gerätesuche nach 6 Sekunden abgebrochen.');
     }
   }
 
@@ -185,7 +163,7 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return message;
     } catch (e) {
-      lastManualConnection = describeError(e);
+      lastManualConnection = '$e';
       notifyListeners();
       rethrow;
     }
@@ -280,28 +258,12 @@ class AppController extends ChangeNotifier {
 
   Future<void> downloadItem(ClipItem item) async {
     if (item.hasLocalPayload) return;
-    final service = p2p;
-    if (service == null) {
-      throw StateError('Das Netzwerk ist noch nicht gestartet.');
-    }
-    await service.download(item.id);
+    await p2p?.download(item.id);
     notifyListeners();
   }
 
-  void appBackgrounded() {
-    _backgroundSince ??= DateTime.now();
-  }
-
   Future<void> resumeNetworking() async {
-    final since = _backgroundSince;
-    _backgroundSince = null;
-    if (p2p == null) {
-      await startNetworkingAfterUi();
-      return;
-    }
-    await p2p!.refreshAfterResume(
-      backgroundFor: since == null ? null : DateTime.now().difference(since),
-    );
+    await p2p?.refreshAfterResume();
   }
 
   Future<void> setTheme(String value) async {
@@ -315,7 +277,6 @@ class AppController extends ChangeNotifier {
     if (settings == null) return;
     settings = settings!.copyWith(autoDownloadBytes: value);
     await settingsService.save(settings!);
-    p2p?.updateSettings(settings!);
     notifyListeners();
   }
 
