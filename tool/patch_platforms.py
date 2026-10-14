@@ -1,4 +1,4 @@
-"""Patch fresh `flutter create` output for HomeClip.
+"""Patch fresh `flutter create` output for HomeClip v0.4.
 
 HomeClip uses the native platform DNS-SD/Bonjour APIs through package:nsd
 for peer discovery and TCP 45873 for encrypted masterless synchronization.
@@ -52,6 +52,14 @@ if plist.exists():
         'nur Inhalte, die du bewusst zu HomeClip hinzufügst.'
     )
     settings['NSBonjourServices'] = ['_homeclip._tcp']
+    settings['NSPhotoLibraryAddUsageDescription'] = (
+        'HomeClip speichert Bilder und Videos nur auf deine ausdrückliche Auswahl in Fotos.'
+    )
+    settings['NSPhotoLibraryUsageDescription'] = (
+        'HomeClip greift nur beim gewünschten Speichern auf die Fotomediathek zu.'
+    )
+    settings['UIFileSharingEnabled'] = True
+    settings['LSSupportsOpeningDocumentsInPlace'] = True
     with plist.open('wb') as stream:
         plistlib.dump(settings, stream)
     print('iOS: Local Network privacy and _homeclip._tcp Bonjour service configured')
