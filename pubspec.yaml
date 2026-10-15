@@ -1,7 +1,7 @@
 name: homeclip
 description: Private masterless peer-to-peer home network clipboard for text, images, videos and files.
 publish_to: 'none'
-version: 0.6.0+8
+version: 0.6.2+10
 
 environment:
   sdk: '>=3.11.0 <4.0.0'

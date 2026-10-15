@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,14 +12,18 @@ import '../widgets/clip_card.dart';
 import '../widgets/format.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/homeclip_logo.dart';
+import '../widgets/sync_action_button.dart';
 import 'network_diagnostics_screen.dart';
 import 'settings_screen.dart';
 
 bool get _isDesktop => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({super.key, required this.controller, this.clipboardTextReader});
   final AppController controller;
+
+  /// Optional reader for widget tests; defaults to the platform clipboard.
+  final Future<String?> Function()? clipboardTextReader;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -31,6 +36,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _pendingDeletes = <String, ClipItem>{};
   ClipKind? _filter;
   String _query = '';
+  bool _addFlowOpen = false;
 
   AppController get controller => widget.controller;
 
@@ -220,15 +226,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: _showPeers,
               ),
               const SizedBox(width: 4),
-              IconButton(
+              SyncActionButton(
+                syncing: controller.syncing,
                 tooltip: _isDesktop ? 'Synchronisieren (F5)' : 'Synchronisieren',
-                onPressed: controller.syncing ? null : controller.syncNow,
-                icon: controller.syncing
-                    ? const SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.sync_rounded),
+                onPressed: controller.syncNow,
               ),
               IconButton(
                 tooltip: 'Einstellungen',
@@ -420,19 +421,59 @@ class _HomeScreenState extends State<HomeScreen> {
   // ------------------------------------------------------------- adding ----
 
   Future<void> _startAdd() async {
-    // Clipboard access is strictly user-initiated, never observed in background.
+    // A slow native clipboard provider must never block the first frame of the
+    // Add menu on Android. Opening a menu is also a clearer explicit action.
+    if (_addFlowOpen) return;
+    _addFlowOpen = true;
+    try {
+      if (Theme.of(context).platform == TargetPlatform.android) {
+        await _showChoices();
+      } else {
+        await _confirmClipboard(fallbackToChoices: true);
+      }
+    } finally {
+      _addFlowOpen = false;
+    }
+  }
+
+  Future<void> _confirmClipboard({required bool fallbackToChoices}) async {
     String? clipboardText;
     try {
-      clipboardText = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    } on PlatformException {
-      // iOS clipboard restrictions or a non-text clipboard: fall back to picker.
+      final reader = widget.clipboardTextReader ??
+          () async => (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      clipboardText = await reader().timeout(const Duration(seconds: 3));
+    } on TimeoutException {
+      if (mounted) {
+        ClipActions.notify(context, 'Zwischenablage antwortet nicht. Bitte Text manuell hinzufügen.');
+      }
+    } catch (_) {
+      if (mounted) {
+        ClipActions.notify(context, 'Zwischenablage nicht lesbar. Bitte Text manuell hinzufügen.');
+      }
     }
     if (!mounted) return;
-    final value = clipboardText?.trim();
-    if (value == null || value.isEmpty) {
-      await _showChoices();
+
+    // Avoid synchronously laying out an enormous clipboard or serializing
+    // megabytes of text into the encrypted sync/index on the UI isolate.
+    if (clipboardText != null && clipboardText.length > 200000) {
+      ClipActions.notify(context, 'Zwischenablage zu groß (max. 200.000 Zeichen).');
       return;
     }
+    final value = clipboardText?.trim();
+    if (value == null || value.isEmpty) {
+      if (fallbackToChoices) {
+        await _showChoices();
+      } else {
+        // On Android the user already chose the clipboard explicitly. Give
+        // them a usable manual-input fallback instead of a blank screen.
+        await _textSheet();
+      }
+      return;
+    }
+
+    // Render only a short preview. The complete text is saved unchanged after
+    // the user confirms; this keeps rich/long clipboard data cheap to display.
+    final preview = value.length > 500 ? '${value.substring(0, 500)}…' : value;
     final choice = await showModalBottomSheet<_AddChoice>(
       context: context,
       isScrollControlled: true,
@@ -449,7 +490,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Icon(Icons.content_paste_rounded, color: theme.colorScheme.primary),
                     const SizedBox(width: 10),
-                    Text('Zwischenablage gefunden', style: theme.textTheme.titleLarge),
+                    Expanded(child: Text('Zwischenablage gefunden', style: theme.textTheme.titleLarge)),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -460,7 +501,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 14),
                 GlassSurface(
                   padding: const EdgeInsets.all(14),
-                  child: Text(value, maxLines: 5, overflow: TextOverflow.ellipsis),
+                  child: Text(preview, maxLines: 5, overflow: TextOverflow.ellipsis),
                 ),
                 const SizedBox(height: 16),
                 FilledButton.icon(
@@ -497,7 +538,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _showChoices() async {
-    final kind = await showModalBottomSheet<ClipKind>(
+    final choice = await showModalBottomSheet<Object>(
       context: context,
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
@@ -542,6 +583,29 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: const EdgeInsets.only(left: 4, bottom: 14),
                   child: Text('Zur Ablage hinzufügen', style: theme.textTheme.titleLarge),
                 ),
+                if (theme.platform == TargetPlatform.android) ...[
+                  GlassCard(
+                    onTap: () => Navigator.pop(sheetContext, _AddChoice.clipboard),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          Icon(Icons.content_paste_rounded, color: theme.colorScheme.primary),
+                          const SizedBox(width: 12),
+                          Expanded(child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Aus Zwischenablage', style: theme.textTheme.titleSmall),
+                              Text('Text nach Bestätigung übernehmen', style: theme.textTheme.labelSmall),
+                            ],
+                          )),
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   children: [
                     Expanded(child: tile(ClipKind.text, 'Text', 'Notiz, Link, Code')),
@@ -563,11 +627,13 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       },
     );
-    if (!mounted || kind == null) return;
-    if (kind == ClipKind.text) {
+    if (!mounted || choice == null) return;
+    if (choice == _AddChoice.clipboard) {
+      await _confirmClipboard(fallbackToChoices: false);
+    } else if (choice == ClipKind.text) {
       await _textSheet();
-    } else {
-      await _guard(() => controller.pickAndAdd(kind));
+    } else if (choice is ClipKind) {
+      await _guard(() => controller.pickAndAdd(choice));
     }
   }
 
@@ -748,7 +814,7 @@ class _PeerPill extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _PulseDot(color: color, active: online),
+                _StatusDot(color: color),
                 const SizedBox(width: 7),
                 Icon(Icons.devices_rounded, size: 15, color: color),
                 const SizedBox(width: 4),
@@ -765,80 +831,28 @@ class _PeerPill extends StatelessWidget {
   }
 }
 
-/// Softly pulsing status dot (static when offline).
-class _PulseDot extends StatefulWidget {
-  const _PulseDot({required this.color, required this.active});
+/// A static peer indicator: connected peers must not keep a 60-fps ticker
+/// running permanently on iOS and Windows while the app is idle.
+class _StatusDot extends StatelessWidget {
+  const _StatusDot({required this.color});
+
   final Color color;
-  final bool active;
-
-  @override
-  State<_PulseDot> createState() => _PulseDotState();
-}
-
-class _PulseDotState extends State<_PulseDot> with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1600),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(_PulseDot oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.active != widget.active) _sync();
-  }
-
-  void _sync() {
-    // No endless animation in tests or with reduced motion.
-    final reduce = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
-    if (widget.active && !reduce) {
-      _pulse.repeat();
-    } else {
-      _pulse
-        ..stop()
-        ..value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     return SizedBox.square(
       dimension: 10,
-      child: AnimatedBuilder(
-        animation: _pulse,
-        builder: (context, _) {
-          final t = _pulse.value;
-          return Stack(
-            alignment: Alignment.center,
-            children: [
-              if (widget.active)
-                Container(
-                  width: 6 + 8 * t,
-                  height: 6 + 8 * t,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: widget.color.withValues(alpha: .45 * (1 - t)),
-                  ),
-                ),
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: widget.color),
-              ),
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: color,
+            boxShadow: [
+              BoxShadow(color: color.withValues(alpha: .22), blurRadius: 4),
             ],
-          );
-        },
+          ),
+          child: const SizedBox.square(dimension: 7),
+        ),
       ),
     );
   }

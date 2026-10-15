@@ -498,7 +498,9 @@ class P2PService {
   }
 
   Future<void> syncNow() async {
-    if (_syncing || !_started) return;
+    // A run without known peers does no network work and must not flash the
+    // sync indicator or rebuild the app twice just to iterate an empty list.
+    if (_syncing || !_started || _peers.isEmpty) return;
     _syncing = true;
     onChanged();
     try {

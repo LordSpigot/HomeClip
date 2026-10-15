@@ -5,9 +5,19 @@
   </picture>
 </p>
 
-# HomeClip v0.6.0 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.6.1 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.6.1 – stabile Sync-Anzeige und Windows-Freeze-Fix
+
+- Das Synchronisieren-Symbol bleibt auf Windows und iOS an derselben Stelle und wird nicht mehr bei jedem Netzwerkereignis durch einen Spinner ersetzt.
+- Nur bei länger als 350 ms anhaltendem Abgleich erscheint eine kleine **statische** Aktivitätsmarkierung; kurze automatische Syncs erzeugen kein Blinken.
+- Die Geräteanzeige zeigt einen ruhigen Verbindungspunkt statt einer dauerhaft laufenden 60-fps-Pulsanimation. Keine neuen UI-Abhängigkeiten.
+- Wenn noch kein Peer bekannt ist, wird kein nutzloser Sync-Statuswechsel ausgelöst.
+- Der bereits bestätigte Windows-TCP-FrameReader-Hotfix wurde integriert (warten auf weitere Paketdaten statt Endlosschleife), inklusive Fragmentierungstest.
+- P2P-Verschlüsselung, erprobte bidirektionale Datenübertragung, gespeicherte Direktverbindungen und Wiederverbindung bleiben unverändert.
+- Vor einem Build erst `target: preflight` ausführen; hier wurde mangels Flutter-SDK kein plattformseitiger Build geprüft.
 
 ## Neu in 0.6.0 – Logo, Dark Mode & modernere Oberfläche
 
@@ -40,7 +50,7 @@ HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage
 - Dateien: Speicher-Icon für **Speichern unter**, dazu Teilen, Löschen, und auf iPhone/Android für Medien **In Fotos sichern** im Drei-Punkte-Menü. Noch nicht lokal vorhandene Medien müssen zuerst geladen werden.
 - Ein einziges neues Plugin `file_saver: 0.7.0`: native Speichern-unter-Auswahl plus iOS/Android-Fotomediathek. Medien werden aus einem Dateipfad kopiert, nicht vollständig in Dart geladen.
 - iOS `NSPhotoLibraryAddUsageDescription` und `UIFileSharingEnabled` werden vom bestehenden Plist-Patcher ergänzt.
-- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.6.0.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
+- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.6.1.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
 
 ## GitHub verwenden
 
@@ -52,8 +62,8 @@ HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage
 ## Installieren
 
 - Android: APK installieren.
-- Windows: `HomeClip-Windows-v0.6.0-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
-- iOS: Ausgabe `HomeClip-iOS-v0.6.0-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
+- Windows: `HomeClip-Windows-v0.6.1-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
+- iOS: Ausgabe `HomeClip-iOS-v0.6.1-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
 - Beim ersten Speichern in Fotos fragt iOS die erforderliche Fotomediathek-Berechtigung an. **Speichern unter** öffnet den iOS-Dokumentenpicker.
 
 ## Technische Grenzen und Kosten
