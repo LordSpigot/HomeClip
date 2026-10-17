@@ -27,7 +27,7 @@ class P2PService {
 
   /// Safety-net interval for a full metadata sync while in the foreground.
   /// Changes are pushed immediately via 'poke'; this only catches misses.
-  static const maintenanceInterval = Duration(seconds: 45);
+  static const maintenanceInterval = Duration(seconds: 20);
 
   final AppSettings settings;
   final StorageService storage;
@@ -40,6 +40,7 @@ class P2PService {
   Registration? _registration;
   Discovery? _discovery;
   Timer? _maintenanceTimer;
+  Timer? _pushRetry;
   Future<void>? _startFuture;
 
   bool _started = false;
@@ -50,6 +51,7 @@ class P2PService {
   bool _serverClosed = false;
   bool _resyncRequested = false;
   final Map<String, Future<void>> _downloading = {};
+  final Set<String> _uploading = {};
 
   final Set<String> _manualTargets = {};
   final Set<String> _connecting = {};
@@ -533,23 +535,23 @@ class P2PService {
     }
   }
 
-  Future<void> notifyPeers() async {
-    // In parallel: one offline peer must not delay the others by its timeout.
-    await Future.wait(peers.map((peer) async {
-      try {
-        await _requestSingle(
-          peer,
-          {
-            't': 'poke',
-            'device': settings.deviceId,
-            'name': settings.deviceName,
-            'port': fixedPort,
-          },
-          connectTimeout: const Duration(seconds: 2),
-          requestTimeout: const Duration(seconds: 3),
-        );
-      } catch (_) {}
-    }));
+  /// Called after every local change (text, photo, file, delete).
+  ///
+  /// 0.6 only sent a 'poke' and relied on the other device to pull, which
+  /// often did not happen until the user pressed "Synchronisieren". Now the
+  /// changing device pushes its state directly; the sync answer tells which
+  /// peers still lack the new file, and the file is then pushed to them too
+  /// (see [_offerPayloads]). This works even when the other device cannot
+  /// open a connection back – e.g. an iPhone that is locked right after
+  /// uploading a photo.
+  Future<void> pushLocalChange() async {
+    await syncNow();
+    // One quick retry: Wi-Fi on phones often needs a moment after the file
+    // picker or camera was in the foreground.
+    _pushRetry?.cancel();
+    _pushRetry = Timer(const Duration(seconds: 4), () {
+      if (!_stopping && !_paused) unawaited(syncNow());
+    });
   }
 
   void _updateStatus() {
@@ -624,6 +626,9 @@ class P2PService {
     if (result.downloads.isNotEmpty) {
       unawaited(_autoDownload(result.downloads, peer));
     }
+    if (result.offers.isNotEmpty) {
+      unawaited(_offerPayloads(peer, result.offers));
+    }
   }
 
   /// Merges a remote metadata list. Returns whether local state changed and
@@ -655,7 +660,25 @@ class P2PService {
         downloads.add(remote.id);
       }
     }
-    return _MergeResult(changed: changed.isNotEmpty, downloads: downloads);
+    // Files we have but the other device reported as missing: offer them.
+    final offers = <String>[];
+    for (final remote in remoteItems) {
+      if (remote.isDeleted || remote.isText || hasPayload[remote.id] == true) {
+        continue;
+      }
+      final local = storage.byId(remote.id);
+      if (local != null &&
+          !local.isDeleted &&
+          !local.isText &&
+          local.hasLocalPayload) {
+        offers.add(remote.id);
+      }
+    }
+    return _MergeResult(
+      changed: changed.isNotEmpty,
+      downloads: downloads,
+      offers: offers,
+    );
   }
 
   Future<void> _autoDownload(List<String> ids, PeerEndpoint peer) async {
@@ -685,6 +708,7 @@ class P2PService {
       ?preferredPeer,
       ...peers.where((peer) => peer.deviceId != preferredPeer?.deviceId),
     ];
+    final reasons = <String>[];
     for (final peer in candidates) {
       try {
         final ok = await _downloadFromPeer(peer, id)
@@ -693,11 +717,26 @@ class P2PService {
           onChanged();
           return;
         }
-      } catch (_) {
+        reasons.add('${peer.name}: Datei dort nicht vollständig vorhanden');
+      } on SocketException {
+        reasons.add('${peer.name}: nicht erreichbar');
+      } on TimeoutException {
+        reasons.add('${peer.name}: Zeitüberschreitung');
+      } catch (e) {
         // Try another equal peer. No device is authoritative/master.
+        reasons.add('${peer.name}: $e');
       }
     }
-    throw StateError('Datei ist derzeit auf keinem erreichbaren Gerät verfügbar.');
+    // A pushed copy may have arrived meanwhile.
+    if (storage.byId(id)?.hasLocalPayload == true) return;
+    if (candidates.isEmpty) {
+      throw StateError('Kein anderes Gerät verbunden.');
+    }
+    throw StateError(
+      'Datei konnte nicht geladen werden (${reasons.join('; ')}). '
+      'Öffne HomeClip auf dem Gerät, von dem die Datei stammt – sie wird '
+      'dann automatisch übertragen.',
+    );
   }
 
   Future<bool> _downloadFromPeer(PeerEndpoint peer, String id) async {
@@ -851,10 +890,12 @@ class P2PService {
   Future<void> _handleSocket(Socket socket) async {
     final writer = FrameWriter(socket, codec);
     final reader = FrameReader(socket, codec)..start();
+    // An iterator (not frames.first) so multi-frame requests like 'put' can
+    // keep reading on the same connection.
+    final frames = StreamIterator(reader.frames);
     try {
-      final request = await reader.frames.first.timeout(
-        const Duration(seconds: 6),
-      );
+      if (!await frames.moveNext().timeout(const Duration(seconds: 6))) return;
+      final request = frames.current;
       switch (request['t']) {
         case 'hello':
           if (request['v'] != protocolVersion) {
@@ -894,6 +935,9 @@ class P2PService {
           if (sender != null && result.downloads.isNotEmpty) {
             unawaited(_autoDownload(result.downloads, sender));
           }
+          if (sender != null && result.offers.isNotEmpty) {
+            unawaited(_offerPayloads(sender, result.offers));
+          }
           break;
         case 'poke':
           _registerInboundPeer(socket, request);
@@ -916,24 +960,12 @@ class P2PService {
             't': 'file_meta',
             'item': item.toJson(includeLocal: false),
           });
-          // Read full chunks instead of the 64 KB pieces of openRead(): fewer,
-          // larger frames mean less per-frame crypto/isolate overhead.
-          final file = await File(path).open();
-          try {
-            var sequence = 0;
-            while (true) {
-              final bytes = await file.read(chunkSize);
-              if (bytes.isEmpty) break;
-              await writer.send({
-                't': 'chunk',
-                'seq': sequence++,
-                'data': base64Encode(bytes),
-              });
-            }
-          } finally {
-            await file.close();
-          }
+          await _sendFileChunks(writer, path);
           await writer.send({'t': 'done'});
+          break;
+        case 'put':
+          _registerInboundPeer(socket, request);
+          await _receivePut(request, frames, writer);
           break;
         default:
           await writer.send({'t': 'error', 'message': 'Unknown request'});
@@ -941,6 +973,139 @@ class P2PService {
     } catch (_) {
       // Wrong key, malformed request or disconnected peer: drop connection.
     } finally {
+      await frames.cancel();
+      socket.destroy();
+    }
+  }
+
+  /// Streams a payload file as 'chunk' frames. Full chunks instead of the
+  /// 64 KB pieces of openRead(): fewer frames, less crypto overhead.
+  Future<void> _sendFileChunks(FrameWriter writer, String path) async {
+    final file = await File(path).open();
+    try {
+      var sequence = 0;
+      while (true) {
+        final bytes = await file.read(chunkSize);
+        if (bytes.isEmpty) break;
+        await writer.send({
+          't': 'chunk',
+          'seq': sequence++,
+          'data': base64Encode(bytes),
+        });
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
+  /// Inbound 'put': another device pushes a file we do not have yet.
+  Future<void> _receivePut(
+    Map<String, dynamic> request,
+    StreamIterator<Map<String, dynamic>> frames,
+    FrameWriter writer,
+  ) async {
+    final meta = ClipItem.fromJson(
+      Map<String, dynamic>.from(request['item'] as Map),
+    );
+    clock.observeEncoded(meta.revisionHlc);
+    if (await storage.mergeRemoteBatch([meta]).then((c) => c.isNotEmpty)) {
+      onChanged();
+    }
+    final local = storage.byId(meta.id);
+    final accept = local != null &&
+        !local.isDeleted &&
+        !local.isText &&
+        !local.hasLocalPayload &&
+        !_downloading.containsKey(meta.id) &&
+        meta.sizeBytes <= settings.autoDownloadBytes;
+    if (!accept) {
+      await writer.send({'t': 'decline'});
+      return;
+    }
+
+    final finished = Completer<void>();
+    _downloading[meta.id] = finished.future;
+    final chunks = StreamController<List<int>>();
+    try {
+      await writer.send({'t': 'accept'});
+      final written = storage
+          .writePayload(meta, chunks.stream)
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      var complete = false;
+      try {
+        while (await frames.moveNext().timeout(const Duration(seconds: 30))) {
+          final frame = frames.current;
+          if (frame['t'] == 'chunk') {
+            chunks.add(base64Decode(frame['data'] as String));
+          } else {
+            complete = frame['t'] == 'done';
+            break;
+          }
+        }
+      } catch (_) {
+        complete = false;
+      }
+      if (!complete) chunks.addError(StateError('Übertragung abgebrochen'));
+      unawaited(chunks.close());
+      final error = await written;
+      final ok = complete && error == null;
+      await writer.send(ok ? {'t': 'ok'} : {'t': 'error', 'message': '$error'});
+      if (ok) onChanged();
+    } finally {
+      if (!chunks.isClosed) unawaited(chunks.close());
+      _downloading.remove(meta.id);
+      finished.complete();
+    }
+  }
+
+  /// Pushes files the peer lacks. The receiver decides (its own size limit,
+  /// already downloading, ...). 0.6 peers answer 'error' and simply keep
+  /// pulling as before.
+  Future<void> _offerPayloads(PeerEndpoint peer, List<String> ids) async {
+    for (final id in ids) {
+      if (_stopping) return;
+      final key = '${peer.deviceId}/$id';
+      if (!_uploading.add(key)) continue;
+      try {
+        await _uploadToPeer(peer, id).timeout(const Duration(minutes: 30));
+      } catch (_) {
+        // The peer can still pull the file itself later.
+      } finally {
+        _uploading.remove(key);
+      }
+    }
+  }
+
+  Future<void> _uploadToPeer(PeerEndpoint peer, String id) async {
+    final item = storage.byId(id);
+    final path = item == null ? null : storage.payloadPath(item);
+    if (item == null || item.isDeleted || path == null) return;
+    if (!await File(path).exists()) return;
+
+    final socket = await Socket.connect(
+      peer.host,
+      peer.port,
+      timeout: const Duration(seconds: 4),
+    );
+    final writer = FrameWriter(socket, codec);
+    final reader = FrameReader(socket, codec)..start();
+    final frames = StreamIterator(reader.frames);
+    try {
+      await writer.send({
+        't': 'put',
+        'v': protocolVersion,
+        'device': settings.deviceId,
+        'name': settings.deviceName,
+        'port': fixedPort,
+        'item': item.toJson(includeLocal: false),
+      });
+      if (!await frames.moveNext().timeout(const Duration(seconds: 8))) return;
+      if (frames.current['t'] != 'accept') return;
+      await _sendFileChunks(writer, path);
+      await writer.send({'t': 'done'});
+      await frames.moveNext().timeout(const Duration(seconds: 30));
+    } finally {
+      await frames.cancel();
       socket.destroy();
     }
   }
@@ -950,6 +1115,7 @@ class P2PService {
     _stopping = true;
     _maintenanceTimer?.cancel();
     _maintenanceTimer = null;
+    _pushRetry?.cancel();
     await _cleanup();
     _peers.clear();
     _serviceToDevice.clear();
@@ -992,9 +1158,14 @@ class P2PService {
 }
 
 class _MergeResult {
-  const _MergeResult({required this.changed, required this.downloads});
+  const _MergeResult({
+    required this.changed,
+    required this.downloads,
+    required this.offers,
+  });
   final bool changed;
   final List<String> downloads;
+  final List<String> offers;
 }
 
 class _ConnectResult {

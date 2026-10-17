@@ -12,6 +12,8 @@ HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage
 ## Neu in 0.7.0 – Optimierung für Windows, iOS und Android
 
 **Alle Plattformen (Sync & Stabilität)**
+- **Kein manuelles Aktualisieren mehr:** Wer etwas hinzufügt oder löscht, schickt den neuen Stand sofort selbst an alle Geräte (statt nur anzustupsen und auf Abholen zu hoffen); Sicherheitsabgleich alle 20 s.
+- **Dateien werden aktiv übertragen (Push):** Fehlt einem Gerät ein Foto/eine Datei, schickt das Gerät, das sie hat, sie selbst hinüber. Bisher musste der Empfänger sie abholen – das scheiterte z. B., wenn Windows ein Foto vom inzwischen gesperrten iPhone laden wollte. Die Größengrenze des Empfängers gilt weiter. Schlägt „Laden“ fehl, nennt die Meldung jetzt den Grund pro Gerät.
 - **Sync-Endlosschleife behoben:** Bisher beantwortete jedes Gerät einen eingehenden Sync mit einem eigenen Sync – zwei Geräte synchronisierten sich dadurch pausenlos gegenseitig (dauerhafte CPU-, Netz- und Akkulast – vermutlich eine Mitursache der Hänger unter Windows). Jetzt wird nur noch bei echten Änderungen weitergegeben.
 - **Downloads zuverlässig:** Fehlt eine Datei auf der Gegenstelle, hing der Download bisher bis zu 10 Minuten. Eine abgebrochene Verbindung wurde als Erfolg gewertet und eine **abgeschnittene Datei** gespeichert. Jetzt: sofortiger Abbruch, Größenprüfung, 30-s-Leerlauf-Wächter, keine Doppel-Downloads.
 - Die letzten Datenpakete vor Verbindungsende gehen nicht mehr verloren (letzter Datei-Chunk / „done“).

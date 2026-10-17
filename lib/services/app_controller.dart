@@ -228,7 +228,7 @@ class AppController extends ChangeNotifier {
     );
     await storage.upsertLocal(item);
     notifyListeners();
-    unawaited(p2p?.notifyPeers() ?? Future<void>.value());
+    unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
   Future<bool> pasteClipboard() async {
@@ -275,7 +275,7 @@ class AppController extends ChangeNotifier {
     );
     await storage.importFile(metadata, picked.path!);
     notifyListeners();
-    unawaited(p2p?.notifyPeers() ?? Future<void>.value());
+    unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
   ClipKind _kindFromMime(String? mime) {
@@ -296,7 +296,7 @@ class AppController extends ChangeNotifier {
       revisionHlc: clock!.tick().encode(),
     );
     notifyListeners();
-    unawaited(p2p?.notifyPeers() ?? Future<void>.value());
+    unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
   Future<void> downloadItem(ClipItem item) async {
