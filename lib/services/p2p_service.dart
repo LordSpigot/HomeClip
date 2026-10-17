@@ -682,7 +682,7 @@ class P2PService {
 
   Future<void> _downloadAny(String id, {PeerEndpoint? preferredPeer}) async {
     final candidates = <PeerEndpoint>[
-      if (preferredPeer != null) preferredPeer,
+      ?preferredPeer,
       ...peers.where((peer) => peer.deviceId != preferredPeer?.deviceId),
     ];
     for (final peer in candidates) {

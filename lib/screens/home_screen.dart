@@ -549,6 +549,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _showChoices() async {
     final choice = await showModalBottomSheet<Object>(
       context: context,
+      // Scroll-controlled + scrollable: on small phones, landscape or with
+      // large system font sizes the four tiles no longer fit the default
+      // 9/16-height sheet and overflowed at the bottom.
+      isScrollControlled: true,
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
         final palette = HomeClipPalette.of(sheetContext);
@@ -582,7 +586,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
 
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -961,7 +965,7 @@ class _EmptyState extends StatelessWidget {
                     const _Hint(icon: Icons.add_rounded, text: 'Hinzufügen antippen'),
                     if (_isDesktop) const _Hint(icon: Icons.keyboard_rounded, text: 'Strg + V'),
                     if (_isDesktop)
-                      const _Hint(icon: Icons.mouse_rounded, text: 'Rechtsklick für Aktionen')
+                      const _Hint(icon: Icons.mouse_rounded, text: 'Rechtsklick')
                     else
                       const _Hint(icon: Icons.swipe_left_rounded, text: 'Wischen zum Löschen'),
                   ],
@@ -994,7 +998,14 @@ class _Hint extends StatelessWidget {
         children: [
           Icon(icon, size: 14, color: palette.muted),
           const SizedBox(width: 6),
-          Text(text, style: Theme.of(context).textTheme.labelSmall),
+          Flexible(
+            child: Text(
+              text,
+              style: Theme.of(context).textTheme.labelSmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ],
       ),
     );
