@@ -63,6 +63,7 @@ IconData kindIcon(ClipKind kind) => switch (kind) {
 
 /// Text that looks like a link gets a link icon in the list.
 bool looksLikeUrl(String text) {
+  if (text.length > 4096) return false;
   final t = text.trim();
   return !t.contains(RegExp(r'\s')) &&
       RegExp(r'^(https?://|www\.)', caseSensitive: false).hasMatch(t);

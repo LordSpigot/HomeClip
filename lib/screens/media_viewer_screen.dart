@@ -59,6 +59,13 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     final actions = ClipActions(widget.controller, widget.item);
     final path = actions.payload;
     final item = widget.item;
+    // Decode into a box of ~1.5x the screen (enough detail for zooming)
+    // instead of the full camera resolution: a 48 MP photo would otherwise
+    // need about 190 MB of RAM and can get HomeClip killed on older phones.
+    // Smaller images are never upscaled (allowUpscaling defaults to false).
+    final media = MediaQuery.of(context);
+    final decodeBox =
+        (media.size.longestSide * media.devicePixelRatio * 1.5).round().clamp(1024, 4096).toInt();
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: CallbackShortcuts(
@@ -139,9 +146,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                     tag: MediaViewerScreen.heroTag(item),
                     child: path == null
                         ? const SizedBox.shrink()
-                        : Image.file(
-                            File(path),
+                        : Image(
+                            image: ResizeImage(
+                              FileImage(File(path)),
+                              width: decodeBox,
+                              height: decodeBox,
+                              policy: ResizeImagePolicy.fit,
+                            ),
                             fit: BoxFit.contain,
+                            gaplessPlayback: true,
                             errorBuilder: (_, _, _) => const Center(
                               child: Icon(Icons.broken_image_outlined, color: Colors.white54, size: 48),
                             ),

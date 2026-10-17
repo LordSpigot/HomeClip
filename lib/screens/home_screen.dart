@@ -142,6 +142,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The app shell no longer rebuilds on every controller event, so the
+    // home screen subscribes itself (pushed routes already do the same).
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final all = _visible;
     final items = all.where(_matches).toList();
     final topInset = MediaQuery.paddingOf(context).top;
@@ -780,7 +789,12 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await action();
     } catch (e) {
-      if (mounted) ClipActions.notify(context, '$e');
+      if (mounted) {
+        ClipActions.notify(
+          context,
+          '$e'.replaceFirst(RegExp(r'^(Bad state|Exception|Unsupported operation): '), ''),
+        );
+      }
     }
   }
 }
@@ -946,7 +960,10 @@ class _EmptyState extends StatelessWidget {
                   children: [
                     const _Hint(icon: Icons.add_rounded, text: 'Hinzufügen antippen'),
                     if (_isDesktop) const _Hint(icon: Icons.keyboard_rounded, text: 'Strg + V'),
-                    const _Hint(icon: Icons.swipe_left_rounded, text: 'Wischen zum Löschen'),
+                    if (_isDesktop)
+                      const _Hint(icon: Icons.mouse_rounded, text: 'Rechtsklick für Aktionen')
+                    else
+                      const _Hint(icon: Icons.swipe_left_rounded, text: 'Wischen zum Löschen'),
                   ],
                 ),
             ],

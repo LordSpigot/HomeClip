@@ -4,6 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
+/// Whether panels use a real backdrop blur on this platform (see GlassSurface).
+bool glassBlurEnabled(BuildContext context) =>
+    Theme.of(context).platform != TargetPlatform.android &&
+    !MediaQuery.highContrastOf(context);
+
 /// Lightweight Liquid-Glass-inspired panel. Pure Flutter, no native APIs.
 ///
 /// Use sparingly (headers, sheets, grouped settings): every instance adds a
@@ -28,25 +33,33 @@ class GlassSurface extends StatelessWidget {
     final palette = HomeClipPalette.of(context);
     final fill = tint ?? palette.card;
     final shape = BorderRadius.circular(radius);
+    final panel = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: shape,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            fill,
+            fill.withValues(alpha: fill.a * (dark ? 0.72 : 0.78)),
+          ],
+        ),
+        border: Border.all(color: palette.cardBorder),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+    // Every BackdropFilter needs its own offscreen pass. On mid-range Android
+    // GPUs several of them in a scrolling settings list cause dropped frames,
+    // and the backdrop here is a calm gradient, so the blur is hardly visible.
+    // Android therefore gets the same panel without blur.
+    if (!glassBlurEnabled(context)) {
+      return ClipRRect(borderRadius: shape, child: panel);
+    }
     return ClipRRect(
       borderRadius: shape,
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: shape,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                fill,
-                fill.withValues(alpha: fill.a * (dark ? 0.72 : 0.78)),
-              ],
-            ),
-            border: Border.all(color: palette.cardBorder),
-          ),
-          child: Padding(padding: padding, child: child),
-        ),
+        child: panel,
       ),
     );
   }

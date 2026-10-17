@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -14,6 +15,10 @@ import 'device_identity_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
+
+/// Longest text entry HomeClip accepts (characters). Matches the limit of
+/// the clipboard preview and keeps sync frames well below [maxFrameBytes].
+const maxTextChars = 200000;
 
 class AppController extends ChangeNotifier {
   AppController(
@@ -34,6 +39,20 @@ class AppController extends ChangeNotifier {
   String? lastError;
   String detectedDeviceName = 'HomeClip-Gerät';
   String? lastManualConnection;
+
+  bool _notifyScheduled = false;
+  bool _disposed = false;
+
+  /// Network callbacks fire in bursts (one connect = several status updates).
+  /// Collapse them into one rebuild per microtask instead of one per event.
+  void _notifySoon() {
+    if (_notifyScheduled || _disposed) return;
+    _notifyScheduled = true;
+    scheduleMicrotask(() {
+      _notifyScheduled = false;
+      if (!_disposed) notifyListeners();
+    });
+  }
 
   String get discoveryDiagnostic =>
       p2p?.diagnosticSummary ?? 'Netzwerk noch nicht gestartet';
@@ -134,7 +153,7 @@ class AppController extends ChangeNotifier {
       settings: settings!,
       storage: storage,
       clock: clock!,
-      onChanged: notifyListeners,
+      onChanged: _notifySoon,
     );
     p2p = service;
     try {
@@ -190,6 +209,12 @@ class AppController extends ChangeNotifier {
   Future<void> addText(String text) async {
     final value = text.trim();
     if (value.isEmpty || settings == null) return;
+    if (value.length > maxTextChars) {
+      throw StateError(
+        'Text ist zu lang (max. ${maxTextChars ~/ 1000}.000 Zeichen). '
+        'Größere Inhalte bitte als Datei hinzufügen.',
+      );
+    }
     final stamp = clock!.tick();
     final item = ClipItem(
       id: const Uuid().v4(),
@@ -199,7 +224,7 @@ class AppController extends ChangeNotifier {
       revisionHlc: stamp.encode(),
       originDeviceId: settings!.deviceId,
       text: value,
-      sizeBytes: value.length,
+      sizeBytes: utf8.encode(value).length,
     );
     await storage.upsertLocal(item);
     notifyListeners();
@@ -284,6 +309,12 @@ class AppController extends ChangeNotifier {
     await p2p?.refreshAfterResume();
   }
 
+  /// Called when the app leaves the foreground. Only mobile platforms pause
+  /// periodic work; a minimized Windows window keeps syncing.
+  void pauseNetworking() {
+    if (Platform.isAndroid || Platform.isIOS) p2p?.pauseForBackground();
+  }
+
   Future<void> setTheme(String value) async {
     if (settings == null) return;
     settings = settings!.copyWith(themeMode: value);
@@ -300,6 +331,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(p2p?.stop());
     super.dispose();
   }

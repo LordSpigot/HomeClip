@@ -19,7 +19,14 @@ class ClipActions {
 
   String? get payload => controller.storage.payloadPath(item);
 
-  bool get isAvailable {
+  /// Cheap check used while building list rows: the storage index records a
+  /// local payload only after a complete download/import. The synchronous
+  /// existsSync() per row and rebuild (0.6) was noticeable on Windows, where
+  /// every file probe can be intercepted by the virus scanner.
+  bool get isAvailable => item.isText || payload != null;
+
+  /// Thorough check right before an action that opens the file.
+  bool get isAvailableOnDisk {
     if (item.isText) return true;
     final path = payload;
     return path != null && File(path).existsSync();

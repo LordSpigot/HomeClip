@@ -1,4 +1,4 @@
-"""Patch fresh `flutter create` output for HomeClip v0.6.
+"""Patch fresh `flutter create` output for HomeClip v0.7.
 
 * Networking: HomeClip uses the native platform DNS-SD/Bonjour APIs through
   package:nsd for peer discovery and TCP 45873 for encrypted masterless
@@ -6,6 +6,12 @@
 * Branding (new in 0.6): app icons (Android adaptive + themed/monochrome,
   iOS light/dark/tinted, Windows .ico), light/dark splash screens, display
   name "HomeClip", Windows window title/size/minimum size.
+* Platform polish (new in 0.7):
+  - Android: predictive back gesture enabled (the theme already uses the
+    predictive-back page transition, which needs the manifest flag), stable
+    release signing from CI secrets so updates install over the old app.
+  - Windows: single instance (a second start brings the running window to
+    the front instead of failing to bind TCP 45873).
 
 The branding files are pre-rendered under branding/platform/ (see
 tool/branding/generate_icons.py) and are copied as an overlay, so CI needs no
@@ -79,6 +85,12 @@ if manifest.exists():
         text = text[:end + 1] + insertion + text[end + 1:]
     # Launcher label: "HomeClip" instead of the lower-case project name.
     text = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', text, count=1)
+    # Predictive back (Android 13+ preview, default on Android 15+): without
+    # this flag PredictiveBackPageTransitionsBuilder in AppTheme never runs.
+    if 'android:enableOnBackInvokedCallback' not in text:
+        text, n = re.subn(r'<application\b', '<application\n        android:enableOnBackInvokedCallback="true"', text, count=1)
+        if n == 0:
+            warn('Android: <application> tag not found, predictive back not enabled')
     manifest.write_text(text, encoding='utf-8')
 
     # Keep target 36 for this private build. Android's new local-network runtime
@@ -91,10 +103,41 @@ if manifest.exists():
             'targetSdk = flutter.targetSdkVersion',
             'targetSdk = 36',
         )
+        # Stable release signature. Without it every CI run signs with a fresh
+        # debug key, so Android refuses to install an update over the existing
+        # app ("App nicht installiert") and the user has to uninstall – losing
+        # all local entries. The keystore comes from GitHub secrets via
+        # environment variables; without them the debug key is used as before.
+        if 'HOMECLIP_KEYSTORE' not in gradle_text:
+            signing = (
+                '    signingConfigs {\n'
+                '        create("homeclip") {\n'
+                '            val keystore = System.getenv("HOMECLIP_KEYSTORE")\n'
+                '            if (!keystore.isNullOrEmpty()) {\n'
+                '                storeFile = file(keystore)\n'
+                '                storePassword = System.getenv("HOMECLIP_KEYSTORE_PASSWORD")\n'
+                '                keyAlias = System.getenv("HOMECLIP_KEY_ALIAS")\n'
+                '                keyPassword = System.getenv("HOMECLIP_KEY_PASSWORD")\n'
+                '            }\n'
+                '        }\n'
+                '    }\n\n'
+                '    buildTypes {'
+            )
+            debug_signing = 'signingConfig = signingConfigs.getByName("debug")'
+            if '    buildTypes {' in gradle_text and debug_signing in gradle_text:
+                gradle_text = gradle_text.replace('    buildTypes {', signing, 1)
+                gradle_text = gradle_text.replace(
+                    debug_signing,
+                    'signingConfig = if (System.getenv("HOMECLIP_KEYSTORE").isNullOrEmpty()) '
+                    'signingConfigs.getByName("debug") else signingConfigs.getByName("homeclip")',
+                    1,
+                )
+            else:
+                warn('Android: build.gradle.kts layout differs, release signing not patched')
         gradle.write_text(gradle_text, encoding='utf-8')
 
     copied = overlay('android/app/src/main/res')
-    print('Android: native DNS-SD permissions configured; targetSdk pinned to 36')
+    print('Android: native DNS-SD permissions configured; targetSdk pinned to 36; predictive back; release signing hook')
     print(f'Android: branding applied ({copied} files: adaptive/themed icon, light/dark splash)')
 
 # -------------------------------------------------------------------- iOS --
@@ -166,6 +209,25 @@ if runner.exists():
                'Win32Window::Size size(1040, 760);', 'Windows window size')
     patch_text(main_cpp, 'window.Create(L"homeclip", origin, size)',
                f'window.Create(L"{APP_NAME}", origin, size)', 'Windows window title')
+    # Single instance: HomeClip owns TCP 45873, so a second process could
+    # never start networking. Bring the running window to the front instead.
+    patch_text(
+        main_cpp,
+        '  // Attach to console when present',
+        '  // HomeClip: allow only one running instance per Windows user.\n'
+        '  HANDLE single_instance = ::CreateMutexW(nullptr, TRUE, L"HomeClip.SingleInstance");\n'
+        '  if (single_instance != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {\n'
+        '    HWND running = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"' + APP_NAME + '");\n'
+        '    if (running != nullptr) {\n'
+        '      if (::IsIconic(running)) ::ShowWindow(running, SW_RESTORE);\n'
+        '      ::SetForegroundWindow(running);\n'
+        '    }\n'
+        '    ::CloseHandle(single_instance);\n'
+        '    return EXIT_SUCCESS;\n'
+        '  }\n\n'
+        '  // Attach to console when present',
+        'Windows single instance',
+    )
     rc = runner / 'Runner.rc'
     for key in ('FileDescription', 'ProductName'):
         patch_text(rc, f'VALUE "{key}", "homeclip" "\\0"',
@@ -189,7 +251,7 @@ if runner.exists():
         '    }\n',
         'Windows minimum size',
     )
-    print(f'Windows: branding applied ({copied} file: app_icon.ico), title "{APP_NAME}", min size 380x560')
+    print(f'Windows: branding applied ({copied} file: app_icon.ico), title "{APP_NAME}", min size 380x560, single instance')
 
 if not manifest.exists() and not plist.exists() and not runner.exists():
     print('No Android/iOS/Windows platform in this job: nothing to patch')

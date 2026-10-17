@@ -25,6 +25,10 @@ class P2PService {
   static const fixedPort = 45873;
   static const chunkSize = 192 * 1024;
 
+  /// Safety-net interval for a full metadata sync while in the foreground.
+  /// Changes are pushed immediately via 'poke'; this only catches misses.
+  static const maintenanceInterval = Duration(seconds: 45);
+
   final AppSettings settings;
   final StorageService storage;
   final HybridLogicalClock clock;
@@ -42,6 +46,10 @@ class P2PService {
   bool _syncing = false;
   bool _discovering = false;
   bool _stopping = false;
+  bool _paused = false;
+  bool _serverClosed = false;
+  bool _resyncRequested = false;
+  final Map<String, Future<void>> _downloading = {};
 
   final Set<String> _manualTargets = {};
   final Set<String> _connecting = {};
@@ -118,13 +126,7 @@ class P2PService {
         fixedPort,
         shared: false,
       ).timeout(const Duration(seconds: 4));
-      _serverSub = _server!.listen(
-        (socket) => unawaited(_handleSocket(socket)),
-        onError: (Object e) {
-          discoveryError = 'TCP-Server: $e';
-          onChanged();
-        },
-      );
+      _listenServer();
 
       await _loadLocalAddresses();
       _started = true;
@@ -137,10 +139,7 @@ class P2PService {
       unawaited(_refreshManualTargets());
       unawaited(syncNow());
 
-      _maintenanceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-        unawaited(_refreshManualTargets());
-        unawaited(syncNow());
-      });
+      _startMaintenance();
     } on SocketException catch (e) {
       await _cleanup();
       _startFuture = null;
@@ -153,6 +152,65 @@ class P2PService {
       _startFuture = null;
       rethrow;
     }
+  }
+
+  void _listenServer() {
+    _serverClosed = false;
+    _serverSub = _server!.listen(
+      (socket) => unawaited(_handleSocket(socket)),
+      onError: (Object e) {
+        discoveryError = 'TCP-Server: $e';
+        _serverClosed = true;
+        onChanged();
+      },
+      // iOS reclaims listening sockets of suspended apps. Remember that, so
+      // the server is bound again when the app returns to the foreground.
+      onDone: () => _serverClosed = true,
+    );
+  }
+
+  void _startMaintenance() {
+    _maintenanceTimer?.cancel();
+    _maintenanceTimer = Timer.periodic(maintenanceInterval, (_) {
+      if (_paused) return;
+      unawaited(_refreshManualTargets());
+      unawaited(syncNow());
+    });
+  }
+
+  /// Rebinds TCP 45873 if the OS closed the listening socket (iOS/Android
+  /// after suspension, Windows after a network adapter reset).
+  Future<void> _ensureServer() async {
+    if (!_serverClosed || _stopping) return;
+    try {
+      await _serverSub?.cancel();
+    } catch (_) {}
+    try {
+      await _server?.close();
+    } catch (_) {}
+    try {
+      _server = await ServerSocket.bind(
+        InternetAddress.anyIPv4,
+        fixedPort,
+        shared: false,
+      ).timeout(const Duration(seconds: 4));
+      _listenServer();
+      discoveryError = null;
+    } catch (e) {
+      _server = null;
+      _serverSub = null;
+      discoveryError = 'TCP-Server konnte nicht neu gestartet werden: $e';
+    }
+    onChanged();
+  }
+
+  /// App went to the background (mobile) – stop periodic network work so
+  /// HomeClip does not wake the radio every few seconds and drain battery.
+  void pauseForBackground() {
+    if (!_started || _paused) return;
+    _paused = true;
+    _maintenanceTimer?.cancel();
+    _maintenanceTimer = null;
   }
 
   Future<void> _ensureNsdStarted() async {
@@ -335,7 +393,16 @@ class P2PService {
 
   Future<void> refreshAfterResume() async {
     if (!_started || _stopping) return;
+    final wasPaused = _paused;
+    _paused = false;
+    if (_maintenanceTimer == null) _startMaintenance();
+    await _ensureServer();
+    if (wasPaused) {
+      // Addresses may have changed (other Wi-Fi, DHCP renewal).
+      await _loadLocalAddresses();
+    }
     await _ensureNsdStarted();
+    unawaited(_refreshManualTargets());
     unawaited(syncNow());
   }
 
@@ -467,8 +534,8 @@ class P2PService {
   }
 
   Future<void> notifyPeers() async {
-    final currentPeers = peers;
-    for (final peer in currentPeers) {
+    // In parallel: one offline peer must not delay the others by its timeout.
+    await Future.wait(peers.map((peer) async {
       try {
         await _requestSingle(
           peer,
@@ -482,7 +549,7 @@ class P2PService {
           requestTimeout: const Duration(seconds: 3),
         );
       } catch (_) {}
-    }
+    }));
   }
 
   void _updateStatus() {
@@ -500,8 +567,15 @@ class P2PService {
   Future<void> syncNow() async {
     // A run without known peers does no network work and must not flash the
     // sync indicator or rebuild the app twice just to iterate an empty list.
-    if (_syncing || !_started || _peers.isEmpty) return;
+    if (!_started || _peers.isEmpty) return;
+    if (_syncing) {
+      // Remember the request instead of dropping it: a change that arrives
+      // while a run is in progress is synced right after it.
+      _resyncRequested = true;
+      return;
+    }
     _syncing = true;
+    _resyncRequested = false;
     onChanged();
     try {
       for (final peer in peers) {
@@ -524,6 +598,10 @@ class P2PService {
       _syncing = false;
       onChanged();
     }
+    if (_resyncRequested && !_stopping) {
+      _resyncRequested = false;
+      unawaited(syncNow());
+    }
   }
 
   Future<void> _syncPeer(PeerEndpoint peer) async {
@@ -540,13 +618,17 @@ class P2PService {
     );
     if (response['t'] != 'sync') return;
     final entries = response['items'] as List<dynamic>? ?? const [];
-    await _mergeRemoteEntries(entries, preferredPeer: peer);
+    final result = await _mergeRemoteEntries(entries);
+    // Not awaited: a large auto-download used to run inside the 12 s sync
+    // timeout, count as a failed sync and, after three runs, drop the peer.
+    if (result.downloads.isNotEmpty) {
+      unawaited(_autoDownload(result.downloads, peer));
+    }
   }
 
-  Future<void> _mergeRemoteEntries(
-    List<dynamic> entries, {
-    PeerEndpoint? preferredPeer,
-  }) async {
+  /// Merges a remote metadata list. Returns whether local state changed and
+  /// which payloads should be fetched automatically from that peer.
+  Future<_MergeResult> _mergeRemoteEntries(List<dynamic> entries) async {
     final remoteItems = <ClipItem>[];
     final hasPayload = <String, bool>{};
 
@@ -562,23 +644,43 @@ class P2PService {
     final changed = await storage.mergeRemoteBatch(remoteItems);
     if (changed.isNotEmpty) onChanged();
 
-    if (preferredPeer == null) return;
+    final downloads = <String>[];
     for (final remote in remoteItems) {
       final local = storage.byId(remote.id);
       if (local == null || local.isDeleted || local.isText) continue;
       if (!local.hasLocalPayload &&
           hasPayload[remote.id] == true &&
-          local.sizeBytes <= settings.autoDownloadBytes) {
-        try {
-          await download(remote.id, preferredPeer: preferredPeer);
-        } catch (_) {
-          // Metadata remains available; payload can be downloaded later.
-        }
+          local.sizeBytes <= settings.autoDownloadBytes &&
+          !_downloading.containsKey(remote.id)) {
+        downloads.add(remote.id);
+      }
+    }
+    return _MergeResult(changed: changed.isNotEmpty, downloads: downloads);
+  }
+
+  Future<void> _autoDownload(List<String> ids, PeerEndpoint peer) async {
+    for (final id in ids) {
+      if (_stopping) return;
+      try {
+        await download(id, preferredPeer: peer);
+      } catch (_) {
+        // Metadata remains available; payload can be downloaded later.
       }
     }
   }
 
-  Future<void> download(String id, {PeerEndpoint? preferredPeer}) async {
+  Future<void> download(String id, {PeerEndpoint? preferredPeer}) {
+    // A manual "Laden" while the same file is already being fetched
+    // automatically waits for that transfer instead of starting a second one.
+    final running = _downloading[id];
+    if (running != null) return running;
+    final future = _downloadAny(id, preferredPeer: preferredPeer)
+        .whenComplete(() => _downloading.remove(id));
+    _downloading[id] = future;
+    return future;
+  }
+
+  Future<void> _downloadAny(String id, {PeerEndpoint? preferredPeer}) async {
     final candidates = <PeerEndpoint>[
       if (preferredPeer != null) preferredPeer,
       ...peers.where((peer) => peer.deviceId != preferredPeer?.deviceId),
@@ -586,7 +688,7 @@ class P2PService {
     for (final peer in candidates) {
       try {
         final ok = await _downloadFromPeer(peer, id)
-            .timeout(const Duration(minutes: 10));
+            .timeout(const Duration(minutes: 30));
         if (ok) {
           onChanged();
           return;
@@ -607,68 +709,81 @@ class P2PService {
     final writer = FrameWriter(socket, codec);
     final reader = FrameReader(socket, codec)..start();
     final chunks = StreamController<List<int>>();
-    ClipItem? metadata;
-    Object? error;
-
+    final metaReady = Completer<ClipItem?>();
     final done = Completer<bool>();
-    late final StreamSubscription<Map<String, dynamic>> subscription;
-    subscription = reader.frames.listen(
-      (frame) async {
+    Timer? idle;
+
+    // Ends the transfer exactly once. 0.6 awaited chunks.close() here, which
+    // never completes while nobody listens (e.g. 'missing'), so a missing
+    // file blocked the download for ten minutes. A dropped connection also
+    // used to count as success and kept a truncated file.
+    void finish(bool ok, [Object? error]) {
+      idle?.cancel();
+      if (!metaReady.isCompleted) metaReady.complete(null);
+      if (!chunks.isClosed) {
+        if (!ok) chunks.addError(error ?? StateError('Übertragung abgebrochen'));
+        unawaited(chunks.close());
+      }
+      if (!done.isCompleted) done.complete(ok);
+    }
+
+    void touch() {
+      idle?.cancel();
+      idle = Timer(const Duration(seconds: 30), () {
+        finish(false, StateError('Gegenstelle sendet seit 30 s keine Daten.'));
+      });
+    }
+
+    final subscription = reader.frames.listen(
+      (frame) {
+        touch();
         switch (frame['t']) {
           case 'file_meta':
-            metadata = ClipItem.fromJson(
+            final item = ClipItem.fromJson(
               Map<String, dynamic>.from(frame['item'] as Map),
             );
-            clock.observeEncoded(metadata!.revisionHlc);
-            break;
+            clock.observeEncoded(item.revisionHlc);
+            if (!metaReady.isCompleted) metaReady.complete(item);
           case 'chunk':
-            chunks.add(base64Decode(frame['data'] as String));
-            break;
+            if (!chunks.isClosed) {
+              chunks.add(base64Decode(frame['data'] as String));
+            }
           case 'done':
-            await chunks.close();
-            if (!done.isCompleted) done.complete(true);
-            break;
+            finish(true);
           case 'missing':
-            await chunks.close();
-            if (!done.isCompleted) done.complete(false);
-            break;
+            finish(false, StateError('Datei fehlt auf ${peer.name}.'));
           case 'error':
-            error = StateError(frame['message'] as String? ?? 'Peer error');
-            await chunks.close();
-            if (!done.isCompleted) done.complete(false);
-            break;
+            finish(
+              false,
+              StateError(frame['message'] as String? ?? 'Peer error'),
+            );
         }
       },
-      onError: (Object e, StackTrace st) async {
-        error = e;
-        if (!chunks.isClosed) await chunks.close();
-        if (!done.isCompleted) done.complete(false);
-      },
-      onDone: () async {
-        if (!chunks.isClosed) await chunks.close();
-        if (!done.isCompleted) done.complete(metadata != null);
-      },
+      onError: (Object e, StackTrace st) => finish(false, e),
+      onDone: () => finish(
+        false,
+        StateError('Verbindung vor Ende der Übertragung getrennt.'),
+      ),
     );
 
-    await writer.send({'t': 'get', 'id': id});
-
-    while (metadata == null && error == null && !done.isCompleted) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    if (error != null) throw error!;
-    if (metadata == null) {
-      final result = await done.future;
+    try {
+      touch();
+      await writer.send({'t': 'get', 'id': id});
+      final metadata = await metaReady.future;
+      if (metadata == null) return false;
+      // Attach the error handler right away, so a failing disk write is
+      // never reported as an uncaught error while the transfer still runs.
+      final writeError = storage
+          .writePayload(metadata, chunks.stream)
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      final ok = await done.future;
+      final error = await writeError;
+      return ok && error == null;
+    } finally {
+      idle?.cancel();
       await subscription.cancel();
       socket.destroy();
-      return result;
     }
-
-    final writeFuture = storage.writePayload(metadata!, chunks.stream);
-    final result = await done.future;
-    if (result) await writeFuture;
-    await subscription.cancel();
-    socket.destroy();
-    return result;
   }
 
   Future<Map<String, dynamic>> _requestSingle(
@@ -762,14 +877,23 @@ class P2PService {
         case 'sync':
           _registerInboundPeer(socket, request);
           final entries = request['items'] as List<dynamic>? ?? const [];
-          await _mergeRemoteEntries(entries);
+          final result = await _mergeRemoteEntries(entries);
           await writer.send({
             't': 'sync',
             'items': storage.allItems
                 .map((item) => item.toNetworkJson())
                 .toList(),
           });
-          unawaited(syncNow());
+          // The reply already carries our complete state to the requester.
+          // 0.6 answered every inbound sync with a sync of its own, so two
+          // devices kept syncing each other in an endless ping-pong (constant
+          // CPU, network and battery load). Only propagate real changes to
+          // the other peers, and fetch new payloads from the sender directly.
+          if (result.changed) unawaited(syncNow());
+          final sender = _peers[request['device']];
+          if (sender != null && result.downloads.isNotEmpty) {
+            unawaited(_autoDownload(result.downloads, sender));
+          }
           break;
         case 'poke':
           _registerInboundPeer(socket, request);
@@ -792,21 +916,22 @@ class P2PService {
             't': 'file_meta',
             'item': item.toJson(includeLocal: false),
           });
-          final file = File(path);
-          var sequence = 0;
-          await for (final bytes in file.openRead()) {
-            var offset = 0;
-            while (offset < bytes.length) {
-              final end = offset + chunkSize < bytes.length
-                  ? offset + chunkSize
-                  : bytes.length;
+          // Read full chunks instead of the 64 KB pieces of openRead(): fewer,
+          // larger frames mean less per-frame crypto/isolate overhead.
+          final file = await File(path).open();
+          try {
+            var sequence = 0;
+            while (true) {
+              final bytes = await file.read(chunkSize);
+              if (bytes.isEmpty) break;
               await writer.send({
                 't': 'chunk',
                 'seq': sequence++,
-                'data': base64Encode(bytes.sublist(offset, end)),
+                'data': base64Encode(bytes),
               });
-              offset = end;
             }
+          } finally {
+            await file.close();
           }
           await writer.send({'t': 'done'});
           break;
@@ -830,6 +955,7 @@ class P2PService {
     _serviceToDevice.clear();
     _connecting.clear();
     _failedConnections.clear();
+    _paused = false;
     _started = false;
     _startFuture = null;
     status = 'Gestoppt';
@@ -863,6 +989,12 @@ class P2PService {
     } catch (_) {}
     _server = null;
   }
+}
+
+class _MergeResult {
+  const _MergeResult({required this.changed, required this.downloads});
+  final bool changed;
+  final List<String> downloads;
 }
 
 class _ConnectResult {

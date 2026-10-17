@@ -58,9 +58,8 @@ class _ClipCardState extends State<ClipCard> {
     final palette = HomeClipPalette.of(context);
     final actions = _actions;
     final available = actions.isAvailable;
-    final text = item.text ?? '';
     final title = item.isText
-        ? text.trim().replaceAll(RegExp(r'\s*\n\s*'), '  ⏎  ')
+        ? _previewOf(item.text ?? '')
         : (item.fileName ?? 'Unbenannte Datei');
     final origin = widget.controller.originLabel(item);
     final meta = <String>[
@@ -118,6 +117,13 @@ class _ClipCardState extends State<ClipCard> {
         ),
       ),
     );
+  }
+
+  /// Only the first few hundred characters are ever visible in the two-line
+  /// row, so long texts are not regex-processed in full on every rebuild.
+  static String _previewOf(String text) {
+    final head = text.length > 400 ? text.substring(0, 400) : text;
+    return head.trim().replaceAll(RegExp(r'\s*\n\s*'), '  ⏎  ');
   }
 
   Widget _primaryButton(BuildContext context, bool available) {
@@ -236,7 +242,7 @@ class _ClipCardState extends State<ClipCard> {
     final actions = _actions;
     if (item.isText) {
       await _showText();
-    } else if (item.kind == ClipKind.image && actions.isAvailable) {
+    } else if (item.kind == ClipKind.image && actions.isAvailableOnDisk) {
       await Navigator.of(context).push(
         MediaViewerScreen.route(controller: widget.controller, item: item),
       );

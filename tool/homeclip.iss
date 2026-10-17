@@ -1,6 +1,6 @@
-; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
+﻿; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
 #ifndef AppVersion
-#define AppVersion "0.6.2"
+#define AppVersion "0.7.0"
 #endif
 #define AppName "HomeClip"
 #define BuildOutput "..\generated\build\windows\x64\runner\Release"
@@ -11,6 +11,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=HomeClip
+VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\HomeClip
 DefaultGroupName=HomeClip
 UninstallDisplayIcon={app}\homeclip.exe
@@ -20,10 +21,23 @@ OutputBaseFilename=HomeClip-Windows-Setup-v{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; Default: per-user install without admin rights (as before). The dialog lets
+; the user choose "for all users", which also allows the firewall rule below.
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; Updating while HomeClip runs: close it first so files can be replaced.
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Desktop-Symbol erstellen"; GroupDescription: "Zusätzliche Symbole:"; Flags: unchecked
+Name: "firewall"; Description: "Windows-Firewall: HomeClip im privaten Heimnetz erlauben (TCP 45873)"; GroupDescription: "Netzwerk:"; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#BuildOutput}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -32,8 +46,12 @@ Source: "{#BuildOutput}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 Name: "{group}\HomeClip"; Filename: "{app}\homeclip.exe"
 Name: "{autodesktop}\HomeClip"; Filename: "{app}\homeclip.exe"; Tasks: desktopicon
 
-[Tasks]
-Name: "desktopicon"; Description: "Desktop-Symbol erstellen"; GroupDescription: "Zusätzliche Symbole:"; Flags: unchecked
-
 [Run]
+; Only for "all users" installs (admin): a private-profile inbound rule, so
+; other devices can reach HomeClip without the first-start firewall prompt.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""HomeClip"""; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""HomeClip"" dir=in action=allow program=""{app}\homeclip.exe"" protocol=TCP localport=45873 profile=private enable=yes"; Flags: runhidden; Tasks: firewall
 Filename: "{app}\homeclip.exe"; Description: "HomeClip starten"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""HomeClip"""; Flags: runhidden; RunOnceId: "HomeClipFirewall"; Check: IsAdminInstallMode

@@ -5,9 +5,53 @@
   </picture>
 </p>
 
-# HomeClip v0.6.1 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.7.0 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.7.0 – Optimierung für Windows, iOS und Android
+
+**Alle Plattformen (Sync & Stabilität)**
+- **Sync-Endlosschleife behoben:** Bisher beantwortete jedes Gerät einen eingehenden Sync mit einem eigenen Sync – zwei Geräte synchronisierten sich dadurch pausenlos gegenseitig (dauerhafte CPU-, Netz- und Akkulast – vermutlich eine Mitursache der Hänger unter Windows). Jetzt wird nur noch bei echten Änderungen weitergegeben.
+- **Downloads zuverlässig:** Fehlt eine Datei auf der Gegenstelle, hing der Download bisher bis zu 10 Minuten. Eine abgebrochene Verbindung wurde als Erfolg gewertet und eine **abgeschnittene Datei** gespeichert. Jetzt: sofortiger Abbruch, Größenprüfung, 30-s-Leerlauf-Wächter, keine Doppel-Downloads.
+- Die letzten Datenpakete vor Verbindungsende gehen nicht mehr verloren (letzter Datei-Chunk / „done“).
+- Automatische Downloads laufen nicht mehr im 12-s-Sync-Timeout – große Dateien ließen Geräte vorher nach drei Versuchen aus der Liste verschwinden.
+- Verschlüsselung großer Pakete (Dateien, lange Listen) läuft in einem **Hintergrund-Isolate** statt im UI-Thread → kein Ruckeln bei Übertragungen.
+- Schnellerer Empfangspuffer (statt O(n)-Kopie pro Paket), größere Dateiblöcke, Frame-Limit 2 MB → 32 MB (lange Textverläufe brachen den Sync sonst dauerhaft ab). Texte max. 200.000 Zeichen, auch bei manueller Eingabe.
+- Index-Schreibvorgänge werden serialisiert (unter Windows konnten parallele Schreibzugriffe mit „Datei in Verwendung“ scheitern).
+- Weniger Neuaufbau der Oberfläche: Die App-Hülle baut nur noch bei Design-/Einrichtungswechsel neu, Netzwerkereignisse werden gebündelt, die Liste wird nur nach Änderungen neu sortiert, keine Datei-Prüfung pro Listenzeile mehr.
+- Bildbetrachter dekodiert Fotos passend zur Bildschirmgröße statt in voller Kameraauflösung (48-MP-Fotos brauchten ~190 MB RAM).
+- Protokoll unverändert (v4) – 0.6.x-Geräte bleiben kompatibel; für die Vorteile alle Geräte aktualisieren.
+
+**Android**
+- **Stabile App-Signatur:** Bisher wurde jede CI-APK mit einem neuen Debug-Schlüssel signiert → Updates ließen sich nicht installieren, nur nach Deinstallation (= Datenverlust). Siehe „Android-Updates“ unten.
+- Vorhersagende Zurück-Geste aktiviert (die Seitenübergänge dafür waren schon da, das Manifest-Flag fehlte).
+- Edge-to-Edge auf allen Android-Versionen (einheitlich zu Android 15+).
+- Glas-Panels ohne teuren Hintergrund-Blur → flüssigeres Scrollen auf Mittelklasse-Geräten.
+- Kein periodischer Netzwerk-Abgleich mehr im Hintergrund (Akku).
+
+**iOS**
+- Nach Rückkehr aus dem Hintergrund wird der von iOS geschlossene TCP-Server automatisch neu gestartet, Adressen und Direktverbindungen werden aufgefrischt.
+- Kein periodischer Abgleich im Hintergrund.
+- Toter Code eines nie implementierten nativen iOS-Kanals entfernt.
+
+**Windows**
+- **Branding wurde bisher gar nicht angewendet:** Der Windows-CI-Job rief `patch_platforms.py` nie auf (Icon, Fenstertitel „HomeClip“, Mindestgröße fehlten). Behoben.
+- **Nur eine Instanz:** Ein zweiter Start holt das laufende Fenster nach vorn, statt mit „Port 45873 belegt“ zu scheitern.
+- **Visual-C++-Laufzeit wird mitgeliefert** – HomeClip startet auch auf PCs ohne „VC++ Redistributable“.
+- Installer: deutsch, schließt laufendes HomeClip beim Update, optional (bei Installation „für alle Benutzer“) Firewall-Regel nur fürs **private** Netz.
+- Hinweis „Rechtsklick für Aktionen“ statt „Wischen“ auf dem Desktop.
+
+**Build**
+- Artefaktnamen tragen jetzt die echte Version (vorher fest „v0.5.0“); Preflight prüft die Versionsgleichheit und probt die Android- und Windows-Patches.
+
+### Android-Updates ohne Neuinstallation (einmalig einrichten)
+
+1. GitHub → Actions → Build HomeClip → **Run workflow** → **target: android-keystore**.
+2. Artifact **HomeClip-Android-Keystore-GEHEIM** herunterladen, `LIESMICH.txt` folgen: drei Repository-Secrets anlegen (`HOMECLIP_KEYSTORE_BASE64`, `HOMECLIP_KEYSTORE_PASSWORD`, `HOMECLIP_KEY_ALIAS`), `homeclip-release.jks` + Passwort sicher aufbewahren, Artifact löschen.
+3. Ab dann wird jede APK gleich signiert. Die **erste** so signierte APK einmalig nach Deinstallation der alten App installieren; danach installieren sich alle Updates darüber.
+
+Ohne Secrets baut der Workflow weiter wie bisher (mit Warnung).
 
 ## Neu in 0.6.1 – stabile Sync-Anzeige und Windows-Freeze-Fix
 
@@ -50,7 +94,7 @@ HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage
 - Dateien: Speicher-Icon für **Speichern unter**, dazu Teilen, Löschen, und auf iPhone/Android für Medien **In Fotos sichern** im Drei-Punkte-Menü. Noch nicht lokal vorhandene Medien müssen zuerst geladen werden.
 - Ein einziges neues Plugin `file_saver: 0.7.0`: native Speichern-unter-Auswahl plus iOS/Android-Fotomediathek. Medien werden aus einem Dateipfad kopiert, nicht vollständig in Dart geladen.
 - iOS `NSPhotoLibraryAddUsageDescription` und `UIFileSharingEnabled` werden vom bestehenden Plist-Patcher ergänzt.
-- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.6.1.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
+- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.7.0.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
 
 ## GitHub verwenden
 
@@ -61,9 +105,9 @@ HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage
 
 ## Installieren
 
-- Android: APK installieren.
-- Windows: `HomeClip-Windows-v0.6.1-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
-- iOS: Ausgabe `HomeClip-iOS-v0.6.1-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
+- Android: APK installieren (Updates siehe „Android-Updates“ oben).
+- Windows: `HomeClip-Windows-v0.7.0-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
+- iOS: Ausgabe `HomeClip-iOS-v0.7.0-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
 - Beim ersten Speichern in Fotos fragt iOS die erforderliche Fotomediathek-Berechtigung an. **Speichern unter** öffnet den iOS-Dokumentenpicker.
 
 ## Technische Grenzen und Kosten
@@ -76,4 +120,4 @@ HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage
 
 ## Version erhöhen
 
-Version an vier Stellen gleich halten (die Preflight-Stufe prüft das): `pubspec.yaml`, `lib/version.dart`, `APP_VERSION` in `.github/workflows/build.yml` und der Default in `tool/homeclip.iss`.
+Version an drei Stellen gleich halten (die Preflight-Stufe prüft das): `pubspec.yaml`, `lib/version.dart` und der Default in `tool/homeclip.iss`. Der Workflow liest die Version automatisch aus `pubspec.yaml`.

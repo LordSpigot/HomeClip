@@ -14,6 +14,16 @@ class StorageService {
   File? _indexFile;
   final Map<String, ClipItem> _items = {};
 
+  // Sorted list for the UI, rebuilt only after a mutation. The getter used to
+  // sort (and re-parse every HLC stamp) on every single widget rebuild.
+  List<ClipItem>? _visibleCache;
+
+  // Index writes are serialized and coalesced: concurrent merges, downloads
+  // and local edits used to write the same .tmp file in parallel, which on
+  // Windows fails with "file in use" and can leave a broken index.
+  Future<void>? _saveRunning;
+  bool _saveAgain = false;
+
   Future<void> initialize() async {
     final base = await getApplicationSupportDirectory();
     _root = Directory(p.join(base.path, 'homeclip'));
@@ -27,6 +37,7 @@ class StorageService {
           final item = ClipItem.fromJson(Map<String, dynamic>.from(entry as Map));
           _items[item.id] = item;
         }
+        _visibleCache = null;
       } catch (_) {
         final backup = File(
           '${_indexFile!.path}.broken-${DateTime.now().millisecondsSinceEpoch}',
@@ -36,13 +47,16 @@ class StorageService {
     }
   }
 
-  List<ClipItem> get visibleItems {
+  List<ClipItem> get visibleItems =>
+      _visibleCache ??= _sortedVisible();
+
+  List<ClipItem> _sortedVisible() {
     final result = _items.values.where((e) => !e.isDeleted).toList();
     result.sort((a, b) {
       final byClock = HlcStamp.compareEncoded(b.createdHlc, a.createdHlc);
       return byClock != 0 ? byClock : b.id.compareTo(a.id);
     });
-    return result;
+    return List.unmodifiable(result);
   }
 
   List<ClipItem> get allItems => _items.values.toList(growable: false);
@@ -142,13 +156,32 @@ class StorageService {
     final destination = File(p.join(_payloadDir!.path, localName));
     final temp = File('${destination.path}.part');
     final sink = temp.openWrite();
+    var written = 0;
+    Object? failure;
     try {
       await for (final chunk in chunks) {
         sink.add(chunk);
+        written += chunk.length;
       }
       await sink.flush();
+    } catch (e) {
+      failure = e;
     } finally {
       await sink.close();
+    }
+
+    // Never keep a truncated transfer: an interrupted download must not be
+    // shown (or re-shared to other peers) as a complete file.
+    if (failure == null &&
+        metadata.sizeBytes > 0 &&
+        written != metadata.sizeBytes) {
+      failure = StateError(
+        'Unvollständige Übertragung ($written von ${metadata.sizeBytes} Bytes).',
+      );
+    }
+    if (failure != null) {
+      if (await temp.exists()) await temp.delete();
+      throw failure;
     }
 
     final current = _items[metadata.id];
@@ -159,8 +192,7 @@ class StorageService {
       return null;
     }
 
-    if (await destination.exists()) await destination.delete();
-    await temp.rename(destination.path);
+    await _replaceFile(temp, destination);
     final item = current.copyWith(localFileName: localName);
     _items[item.id] = item;
     await _saveIndex();
@@ -187,11 +219,48 @@ class StorageService {
     if (await file.exists()) await file.delete();
   }
 
-  Future<void> _saveIndex() async {
+  Future<void> _saveIndex() {
+    _visibleCache = null;
+    if (_indexFile == null) return Future<void>.value();
+    final running = _saveRunning;
+    if (running != null) {
+      // A write is in progress: schedule exactly one more with the newest
+      // state instead of writing in parallel.
+      _saveAgain = true;
+      return running;
+    }
+    final future = _saveLoop();
+    _saveRunning = future;
+    return future;
+  }
+
+  Future<void> _saveLoop() async {
+    try {
+      do {
+        _saveAgain = false;
+        await _writeIndexOnce();
+      } while (_saveAgain);
+    } finally {
+      _saveRunning = null;
+    }
+  }
+
+  Future<void> _writeIndexOnce() async {
     final json = jsonEncode(_items.values.map((e) => e.toJson()).toList());
     final temp = File('${_indexFile!.path}.tmp');
     await temp.writeAsString(json, flush: true);
-    if (await _indexFile!.exists()) await _indexFile!.delete();
-    await temp.rename(_indexFile!.path);
+    await _replaceFile(temp, _indexFile!);
+  }
+
+  /// Atomic replace where the OS allows it. File.rename replaces an existing
+  /// target on Android/iOS (POSIX) and Windows (MoveFileEx); the delete
+  /// fallback only runs if a platform refuses to overwrite.
+  static Future<void> _replaceFile(File source, File target) async {
+    try {
+      await source.rename(target.path);
+    } on FileSystemException {
+      if (await target.exists()) await target.delete();
+      await source.rename(target.path);
+    }
   }
 }
