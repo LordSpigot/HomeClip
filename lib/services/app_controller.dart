@@ -90,9 +90,15 @@ class AppController extends ChangeNotifier {
         _ => ThemeMode.system,
       };
 
-  Future<void> initialize() async {
+  Future<void> initialize({void Function(String step)? onStep}) async {
+    onStep?.call('Lade Ablage');
     await storage.initialize();
-    detectedDeviceName = await deviceIdentityService.detectName();
+    onStep?.call('Erkenne Gerätenamen');
+    // Device info is cosmetic: never let a slow native call block the start.
+    detectedDeviceName = await deviceIdentityService
+        .detectName()
+        .timeout(const Duration(seconds: 5), onTimeout: () => detectedDeviceName);
+    onStep?.call('Lade Einstellungen');
     settings = await settingsService.load();
     if (settings != null) {
       clock = HybridLogicalClock(settings!.deviceId);
@@ -100,9 +106,11 @@ class AppController extends ChangeNotifier {
     }
 
     if (settings != null && settings!.deviceName != detectedDeviceName) {
+      onStep?.call('Speichere Einstellungen');
       settings = settings!.copyWith(deviceName: detectedDeviceName);
       await settingsService.save(settings!);
     }
+    onStep?.call('Öffne Oberfläche');
 
     // Important on iOS: do NOT perform local-network operations before the
     // Flutter UI is visible. Apple may deny an undetermined Local Network
@@ -248,7 +256,17 @@ class AppController extends ChangeNotifier {
       ClipKind.text => FileType.any,
     };
 
-    final picked = await FilePicker.pickFile(type: type);
+    final picked = await FilePicker.pickFile(
+      type: type,
+      // iPhone photos are HEIC by default. Windows (and older Android) can't
+      // display HEIC, so such photos arrived as an unusable file. For photos
+      // iOS now hands over a broadly compatible JPEG instead.
+      darwinOptions: requestedKind == ClipKind.image
+          ? const DarwinOptions(
+              assetRepresentationMode: DarwinAssetRepresentationMode.compatible,
+            )
+          : const DarwinOptions(),
+    );
     if (picked == null) return;
     if (picked.path == null) {
       throw StateError(

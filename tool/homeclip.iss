@@ -1,6 +1,6 @@
 ﻿; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
 #ifndef AppVersion
-#define AppVersion "0.7.0"
+#define AppVersion "0.7.1"
 #endif
 #define AppName "HomeClip"
 #define BuildOutput "..\generated\build\windows\x64\runner\Release"

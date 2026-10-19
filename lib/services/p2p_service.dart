@@ -283,7 +283,14 @@ class P2PService {
 
   Future<void> _handleFoundService(Service service) async {
     final String? name = service.name;
-    final String? host = service.host;
+    // Prefer a resolved private IPv4 address over the mDNS host name: '.local'
+    // names resolve slowly or not at all on many Windows and Android setups,
+    // which made later file transfers to that peer fail.
+    final String? host = service.addresses
+            ?.map((address) => address.address)
+            .where(_isPrivateIPv4)
+            .firstOrNull ??
+        service.host;
     final int? port = service.port;
     if (name == null ||
         !name.startsWith(_roomPrefix) ||
@@ -684,6 +691,8 @@ class P2PService {
   Future<void> _autoDownload(List<String> ids, PeerEndpoint peer) async {
     for (final id in ids) {
       if (_stopping) return;
+      // May have arrived meanwhile through a push from the other device.
+      if (storage.byId(id)?.hasLocalPayload ?? true) continue;
       try {
         await download(id, preferredPeer: peer);
       } catch (_) {
