@@ -212,6 +212,7 @@ class SettingsScreen extends StatelessWidget {
                         _Shortcut(keys: 'Strg + F', label: 'Ablage durchsuchen'),
                         _Shortcut(keys: 'F5', label: 'Synchronisieren'),
                         _Shortcut(keys: 'Rechtsklick', label: 'Aktionen für einen Eintrag'),
+                        _Shortcut(keys: 'Gedrückt halten', label: 'Aktionen per Touch'),
                       ],
                     ),
                   ),

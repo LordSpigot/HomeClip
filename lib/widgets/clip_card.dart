@@ -17,6 +17,8 @@ import 'glass_surface.dart';
 /// into a check mark). Media/files: tap opens the viewer or detail sheet, the
 /// trailing icon downloads or saves. Right-click (desktop) or the "…" button
 /// opens all actions.
+bool get _isDesktop => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
 class ClipCard extends StatefulWidget {
   const ClipCard({
     super.key,
@@ -70,10 +72,15 @@ class _ClipCardState extends State<ClipCard> {
 
     return GestureDetector(
       onSecondaryTapUp: (details) => _showContextMenu(details.globalPosition),
+      // Windows touchscreens (e.g. Surface): press and hold opens the same
+      // menu as a right-click, since touch has no secondary button.
+      onLongPressStart: _isDesktop
+          ? (details) => _showContextMenu(details.globalPosition)
+          : null,
       child: GlassCard(
         highlight: palette.kind(item.kind),
         onTap: () => _run(_ClipAction.open),
-        onLongPress: item.isText ? () => _run(_ClipAction.copy) : null,
+        onLongPress: item.isText && !_isDesktop ? () => _run(_ClipAction.copy) : null,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 10, 4, 10),
           child: Row(

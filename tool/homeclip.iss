@@ -2,8 +2,14 @@
 #ifndef AppVersion
 #define AppVersion "0.7.1"
 #endif
+; Target architecture, passed by CI via /DAppArch=x64 or /DAppArch=arm64.
+; arm64 = native build for Windows on Arm (e.g. Surface Laptop 7th Edition
+; with Snapdragon X). The x64 build also runs there, but emulated.
+#ifndef AppArch
+#define AppArch "x64"
+#endif
 #define AppName "HomeClip"
-#define BuildOutput "..\generated\build\windows\x64\runner\Release"
+#define BuildOutput "..\generated\build\windows\" + AppArch + "\runner\Release"
 
 [Setup]
 AppId={{EEB10655-4E80-435B-8A97-56963F20AB2C}
@@ -17,7 +23,11 @@ DefaultGroupName=HomeClip
 UninstallDisplayIcon={app}\homeclip.exe
 SetupIconFile=..\branding\platform\windows\runner\resources\app_icon.ico
 OutputDir=..
+#if AppArch == "arm64"
+OutputBaseFilename=HomeClip-Windows-Setup-v{#AppVersion}-arm64
+#else
 OutputBaseFilename=HomeClip-Windows-Setup-v{#AppVersion}
+#endif
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -26,8 +36,13 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
+#if AppArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 ; Updating while HomeClip runs: close it first so files can be replaced.
 CloseApplications=yes
 RestartApplications=no
