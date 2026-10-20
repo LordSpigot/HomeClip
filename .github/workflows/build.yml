@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Was soll gebaut werden? Erst Preflight wählen, danach bei Erfolg All oder eine Plattform.'
+        description: 'Was soll gebaut werden? Erst Preflight wählen, danach bei Erfolg All oder eine Plattform. windows-arm64 = Windows auf ARM (Surface mit Snapdragon). android-keystore erzeugt einmalig einen Signaturschlüssel.'
         required: true
         default: preflight
         type: choice
@@ -14,6 +14,8 @@ on:
           - android
           - windows
           - ios
+          - windows-arm64
+          - android-keystore
 
 permissions:
   contents: read
@@ -28,11 +30,26 @@ env:
 jobs:
   preflight:
     name: Preflight (cheap)
+    if: ${{ inputs.target != 'android-keystore' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Read and verify app version
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' pubspec.yaml)
+          echo "pubspec.yaml: $version"
+          grep -q "const appVersion = '$version';" lib/version.dart \
+            || { echo "::error::lib/version.dart passt nicht zu pubspec.yaml ($version)"; exit 1; }
+          grep -q "#define AppVersion \"$version\"" tool/homeclip.iss \
+            || { echo "::error::tool/homeclip.iss passt nicht zu pubspec.yaml ($version)"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up pinned Flutter
         uses: subosito/flutter-action@v2
@@ -59,7 +76,7 @@ jobs:
       - name: Validate platform patch script
         run: python3 -m py_compile tool/patch_platforms.py
 
-      - name: Verify v0.5 discovery architecture
+      - name: Verify discovery architecture
         shell: bash
         run: |
           if grep -R "RawDatagramSocket\|scanLan\|255\.255\.255\.255\|discoveryPort" -n lib; then
@@ -77,6 +94,17 @@ jobs:
           flutter create --platforms=android --org com.homeclip --project-name homeclip .ci-android
           python3 tool/patch_platforms.py .ci-android
           grep -q "CHANGE_WIFI_MULTICAST_STATE" .ci-android/android/app/src/main/AndroidManifest.xml
+          grep -q 'enableOnBackInvokedCallback="true"' .ci-android/android/app/src/main/AndroidManifest.xml
+          grep -q 'HOMECLIP_KEYSTORE' .ci-android/android/app/build.gradle.kts
+
+      - name: Dry-run Windows patching
+        shell: bash
+        run: |
+          flutter create --platforms=windows --org com.homeclip --project-name homeclip .ci-windows
+          python3 tool/patch_platforms.py .ci-windows
+          grep -q 'window.Create(L"HomeClip"' .ci-windows/windows/runner/main.cpp
+          grep -q 'HomeClip.SingleInstance' .ci-windows/windows/runner/main.cpp
+          grep -q 'WM_GETMINMAXINFO' .ci-windows/windows/runner/flutter_window.cpp
 
       - name: Dry-run iOS plist patching without a macOS runner
         shell: bash
@@ -114,7 +142,9 @@ jobs:
     needs: preflight
     if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'android') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      APP_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -146,8 +176,27 @@ jobs:
       - name: Copy locked dependency graph
         run: cp .ci-lock/pubspec.lock generated/pubspec.lock
 
-      - name: Patch Android networking
+      - name: Patch Android networking, branding and signing
         run: python3 tool/patch_platforms.py generated
+
+      - name: Install release keystore (stable signature for updates)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HOMECLIP_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HOMECLIP_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HOMECLIP_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::Kein HOMECLIP_KEYSTORE_BASE64-Secret: APK wird mit einem wechselnden Debug-Schlüssel signiert. Updates lassen sich dann nicht über die alte App installieren. Einmalig 'target: android-keystore' ausführen (siehe README)."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/homeclip-release.jks"
+          {
+            echo "HOMECLIP_KEYSTORE=$RUNNER_TEMP/homeclip-release.jks"
+            echo "HOMECLIP_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "HOMECLIP_KEY_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "HOMECLIP_KEY_ALIAS=${KEY_ALIAS:-homeclip}"
+          } >> "$GITHUB_ENV"
 
       - name: Install dependencies
         working-directory: generated
@@ -162,13 +211,13 @@ jobs:
         run: flutter build apk --release
 
       - name: Prepare Android artifact
-        run: cp generated/build/app/outputs/flutter-apk/app-release.apk HomeClip-Android-v0.5.0.apk
+        run: cp generated/build/app/outputs/flutter-apk/app-release.apk "HomeClip-Android-v${APP_VERSION}.apk"
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-Android-v0.5.0
-          path: HomeClip-Android-v0.5.0.apk
+          name: HomeClip-Android-v${{ env.APP_VERSION }}
+          path: HomeClip-Android-v${{ env.APP_VERSION }}.apk
           if-no-files-found: error
 
   windows:
@@ -176,7 +225,9 @@ jobs:
     needs: [preflight, android]
     if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'windows' || (inputs.target == 'all' && needs.android.result == 'success')) }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      APP_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -211,6 +262,11 @@ jobs:
         shell: pwsh
         run: Copy-Item -Force ".ci-lock\pubspec.lock" "generated\pubspec.lock"
 
+      # Until 0.6.2 this step was missing for Windows: icon, window title,
+      # minimum window size were never applied to the Windows build.
+      - name: Patch Windows branding, window and single instance
+        run: python tool/patch_platforms.py generated
+
       - name: Install dependencies
         working-directory: generated
         run: flutter pub get
@@ -223,19 +279,26 @@ jobs:
         working-directory: generated
         run: flutter build windows --release
 
+      # Flutter's Windows runner links the MSVC runtime dynamically. Without
+      # these DLLs HomeClip does not start on a PC that lacks the
+      # "Visual C++ Redistributable" ("VCRUNTIME140_1.dll wurde nicht gefunden").
+      - name: Bundle Visual C++ runtime
+        shell: pwsh
+        run: ./tool/bundle_vc_runtime.ps1 -Arch x64 -Release "generated\build\windows\x64\runner\Release"
+
       - name: Package Windows build
         shell: pwsh
         run: |
           Compress-Archive `
             -Path "generated\build\windows\x64\runner\Release\*" `
-            -DestinationPath "HomeClip-Windows-v0.5.0-x64.zip" `
+            -DestinationPath "HomeClip-Windows-v$env:APP_VERSION-x64.zip" `
             -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-Windows-v0.5.0
-          path: HomeClip-Windows-v0.5.0-x64.zip
+          name: HomeClip-Windows-v${{ env.APP_VERSION }}
+          path: HomeClip-Windows-v${{ env.APP_VERSION }}-x64.zip
           if-no-files-found: error
 
       - name: Build Windows setup installer
@@ -250,14 +313,142 @@ jobs:
             $compiler = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
           }
           if (-not $compiler) { throw "Inno Setup compiler not found" }
-          & $compiler "tool\homeclip.iss"
+          & $compiler "/DAppVersion=$env:APP_VERSION" "/DAppArch=x64" "tool\homeclip.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup exit code $LASTEXITCODE" }
 
       - name: Upload optional Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-Windows-Setup-v0.5.0
-          path: HomeClip-Windows-Setup-v0.5.0.exe
+          name: HomeClip-Windows-Setup-v${{ env.APP_VERSION }}
+          path: HomeClip-Windows-Setup-v${{ env.APP_VERSION }}.exe
+          if-no-files-found: warn
+
+  # Native build for Windows on Arm (Snapdragon X, e.g. Surface Laptop 13"
+  # 7th Edition / model 2095). Flutter can only build arm64 on an arm64 host,
+  # so this uses GitHub's windows-11-arm runner. The x64 build also runs on
+  # these devices via emulation, but the native build starts faster, scrolls
+  # smoother and uses less battery.
+  windows-arm64:
+    name: Windows 11 on Arm (arm64)
+    needs: [preflight, android]
+    if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'windows-arm64' || (inputs.target == 'all' && needs.android.result == 'success')) }}
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    env:
+      APP_VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # subosito/flutter-action installs the x64 SDK; a git checkout lets the
+      # Flutter tool fetch the native arm64 Dart SDK, which makes
+      # "flutter build windows" target arm64.
+      - name: Install pinned Flutter (native arm64)
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Show Flutter version and host architecture
+        shell: pwsh
+        run: |
+          flutter config --no-analytics --enable-windows-desktop
+          flutter --version
+          $dart = (dart --version) 2>&1 | Out-String
+          Write-Host $dart
+          if ($dart -notmatch "arm64") { throw "Dart SDK is not arm64 - Flutter would build x64 instead." }
+
+      - name: Create Windows project
+        run: flutter create --platforms=windows --org com.homeclip --project-name homeclip generated
+
+      - name: Copy HomeClip source
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force "generated\lib"
+          if (Test-Path "generated\test") { Remove-Item -Recurse -Force "generated\test" }
+          Copy-Item -Recurse -Force "lib" "generated\lib"
+          Copy-Item -Force "pubspec.yaml" "generated\pubspec.yaml"
+          Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
+
+      - name: Reuse Preflight dependency lock
+        uses: actions/download-artifact@v4
+        with:
+          name: homeclip-pubspec-lock
+          path: .ci-lock
+
+      - name: Copy locked dependency graph
+        shell: pwsh
+        run: Copy-Item -Force ".ci-lock\pubspec.lock" "generated\pubspec.lock"
+
+      - name: Patch Windows branding, window and single instance
+        run: python tool/patch_platforms.py generated
+
+      - name: Install dependencies
+        working-directory: generated
+        run: flutter pub get
+
+      - name: Build Windows arm64 release
+        working-directory: generated
+        run: flutter build windows --release
+
+      - name: Verify homeclip.exe is native arm64
+        shell: pwsh
+        run: |
+          $exe = "generated\build\windows\arm64\runner\Release\homeclip.exe"
+          if (-not (Test-Path $exe)) { throw "$exe not found - was an x64 build produced instead?" }
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $pe = [System.BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [System.BitConverter]::ToUInt16($bytes, $pe + 4)
+          Write-Host ("PE machine: 0x{0:X4}" -f $machine)
+          if ($machine -ne 0xAA64) { throw "homeclip.exe is not ARM64" }
+
+      - name: Bundle Visual C++ runtime (arm64)
+        shell: pwsh
+        run: ./tool/bundle_vc_runtime.ps1 -Arch arm64 -Release "generated\build\windows\arm64\runner\Release"
+
+      - name: Package Windows arm64 build
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path "generated\build\windows\arm64\runner\Release\*" `
+            -DestinationPath "HomeClip-Windows-v$env:APP_VERSION-arm64.zip" `
+            -Force
+
+      - name: Upload Windows arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-Windows-v${{ env.APP_VERSION }}-arm64
+          path: HomeClip-Windows-v${{ env.APP_VERSION }}-arm64.zip
+          if-no-files-found: error
+
+      - name: Build Windows arm64 setup installer
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $paths = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe")
+          $compiler = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $compiler) {
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install innosetup --yes --no-progress --limit-output
+            } else {
+              winget install --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
+            }
+            $compiler = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $compiler) { throw "Inno Setup compiler not found" }
+          & $compiler "/DAppVersion=$env:APP_VERSION" "/DAppArch=arm64" "tool\homeclip.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup exit code $LASTEXITCODE" }
+
+      - name: Upload optional Windows arm64 installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-Windows-Setup-v${{ env.APP_VERSION }}-arm64
+          path: HomeClip-Windows-Setup-v${{ env.APP_VERSION }}-arm64.exe
           if-no-files-found: warn
 
   ios:
@@ -265,7 +456,9 @@ jobs:
     needs: [preflight, windows]
     if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'ios' || (inputs.target == 'all' && needs.windows.result == 'success')) }}
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      APP_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -354,11 +547,63 @@ jobs:
             generated/build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app \
             unsigned_ipa/Payload/HomeClip.app
           cd unsigned_ipa
-          /usr/bin/zip -qry ../HomeClip-iOS-v0.5.0-unsigned.ipa Payload
+          /usr/bin/zip -qry "../HomeClip-iOS-v${APP_VERSION}-unsigned.ipa" Payload
 
       - name: Upload iOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HomeClip-iOS-v0.5.0-unsigned
-          path: HomeClip-iOS-v0.5.0-unsigned.ipa
+          name: HomeClip-iOS-v${{ env.APP_VERSION }}-unsigned
+          path: HomeClip-iOS-v${{ env.APP_VERSION }}-unsigned.ipa
+          if-no-files-found: error
+
+  # One-time helper: creates the Android release keystore without any local
+  # tools. Download the artifact, store its three values as repository
+  # secrets, then delete the artifact (see README, "Android-Updates").
+  android-keystore:
+    name: Android release keystore (one-time)
+    if: ${{ inputs.target == 'android-keystore' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Generate keystore
+        shell: bash
+        run: |
+          password=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)
+          keytool -genkeypair -v \
+            -keystore homeclip-release.jks \
+            -storetype JKS \
+            -alias homeclip \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass "$password" -keypass "$password" \
+            -dname "CN=HomeClip, O=HomeClip, C=AT"
+          mkdir -p out
+          base64 -w0 homeclip-release.jks > out/HOMECLIP_KEYSTORE_BASE64.txt
+          printf '%s' "$password" > out/HOMECLIP_KEYSTORE_PASSWORD.txt
+          printf 'homeclip' > out/HOMECLIP_KEY_ALIAS.txt
+          cp homeclip-release.jks out/homeclip-release.jks
+          cat > out/LIESMICH.txt <<'TXT'
+          HomeClip Android-Signaturschlüssel
+
+          1. GitHub -> Repository -> Settings -> Secrets and variables -> Actions
+             -> "New repository secret". Drei Secrets anlegen, jeweils mit dem
+             Inhalt der gleichnamigen .txt-Datei:
+               HOMECLIP_KEYSTORE_BASE64
+               HOMECLIP_KEYSTORE_PASSWORD
+               HOMECLIP_KEY_ALIAS
+          2. homeclip-release.jks und das Passwort zusätzlich sicher aufbewahren
+             (z. B. Passwortmanager). Geht der Schlüssel verloren, lassen sich
+             spätere Versionen nicht mehr als Update installieren.
+          3. Danach dieses Artifact in GitHub löschen.
+
+          Hinweis: Die erste mit diesem Schlüssel signierte APK muss einmalig
+          nach Deinstallation der alten App installiert werden. Danach
+          funktionieren alle Updates ohne Datenverlust.
+          TXT
+
+      - name: Upload keystore (delete after copying into secrets!)
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeClip-Android-Keystore-GEHEIM
+          path: out/
+          retention-days: 1
           if-no-files-found: error
