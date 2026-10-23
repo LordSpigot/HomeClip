@@ -214,24 +214,30 @@ jobs:
       - name: Install Android NDK (with retries)
         shell: bash
         run: |
+          # GitHub runs bash with -e -o pipefail. "yes | sdkmanager" then
+          # counts as failed when yes is cut off after sdkmanager exits, even
+          # though the NDK was installed. Judge success by the installed files.
+          set +e +o pipefail
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           ndk="$sdk/ndk/$ANDROID_NDK_VERSION"
-          if [ -f "$ndk/source.properties" ]; then
-            echo "NDK $ANDROID_NDK_VERSION already installed"
-            exit 0
-          fi
           for attempt in 1 2 3 4; do
-            echo "Installing NDK $ANDROID_NDK_VERSION (attempt $attempt)"
-            rm -rf "$ndk"
-            if yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > "$RUNNER_TEMP/ndk.log" 2>&1 \
-               && [ -f "$ndk/source.properties" ]; then
-              echo "NDK installed"
+            if [ -f "$ndk/source.properties" ]; then
+              echo "NDK $ANDROID_NDK_VERSION installed"
               exit 0
             fi
-            tail -n 5 "$RUNNER_TEMP/ndk.log"
-            sleep $((attempt * 20))
+            echo "Installing NDK $ANDROID_NDK_VERSION (attempt $attempt)"
+            rm -rf "$ndk"
+            yes 2>/dev/null | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > "$RUNNER_TEMP/ndk.log" 2>&1
+            if [ ! -f "$ndk/source.properties" ]; then
+              tail -n 5 "$RUNNER_TEMP/ndk.log"
+              sleep $((attempt * 20))
+            fi
           done
-          echo "::error::NDK $ANDROID_NDK_VERSION konnte nicht installiert werden (Download-Fehler bei Google). Einfach erneut starten."
+          if [ -f "$ndk/source.properties" ]; then
+            echo "NDK $ANDROID_NDK_VERSION installed"
+            exit 0
+          fi
+          echo "::error::NDK $ANDROID_NDK_VERSION konnte nicht installiert werden (Download-Fehler bei Google). Lauf erneut starten."
           exit 1
 
       - name: Install dependencies
