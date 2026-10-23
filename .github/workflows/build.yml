@@ -26,6 +26,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.47.7'
+  # NDK used by Flutter 3.47.7 (FlutterExtension.ndkVersion). Update together.
+  ANDROID_NDK_VERSION: '28.2.13676358'
 
 jobs:
   preflight:
@@ -197,6 +199,40 @@ jobs:
             echo "HOMECLIP_KEY_PASSWORD=$KEYSTORE_PASSWORD"
             echo "HOMECLIP_KEY_ALIAS=${KEY_ALIAS:-homeclip}"
           } >> "$GITHUB_ENV"
+
+      # Flutter 3.47.7 builds with NDK 28.2.13676358. If the runner image does
+      # not ship it, Gradle downloads it on the fly - and a broken download
+      # ("Error on ZipFile unknown archive") fails the whole build. Restore it
+      # from the cache, otherwise install it here with retries.
+      - name: Restore Android NDK cache
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ env.ANDROID_NDK_VERSION }}
+          key: android-ndk-${{ env.ANDROID_NDK_VERSION }}
+
+      - name: Install Android NDK (with retries)
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          ndk="$sdk/ndk/$ANDROID_NDK_VERSION"
+          if [ -f "$ndk/source.properties" ]; then
+            echo "NDK $ANDROID_NDK_VERSION already installed"
+            exit 0
+          fi
+          for attempt in 1 2 3 4; do
+            echo "Installing NDK $ANDROID_NDK_VERSION (attempt $attempt)"
+            rm -rf "$ndk"
+            if yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > "$RUNNER_TEMP/ndk.log" 2>&1 \
+               && [ -f "$ndk/source.properties" ]; then
+              echo "NDK installed"
+              exit 0
+            fi
+            tail -n 5 "$RUNNER_TEMP/ndk.log"
+            sleep $((attempt * 20))
+          done
+          echo "::error::NDK $ANDROID_NDK_VERSION konnte nicht installiert werden (Download-Fehler bei Google). Einfach erneut starten."
+          exit 1
 
       - name: Install dependencies
         working-directory: generated
