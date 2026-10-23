@@ -345,12 +345,18 @@ class WebServerService {
     if (item == null || item.isDeleted) {
       return _json(request.response, HttpStatus.notFound, {'error': 'Eintrag nicht gefunden.'});
     }
+    // Respond outside the try block, so a failing response is never
+    // answered a second time from the catch clause.
+    String? error;
     try {
       await onFetch(item).timeout(const Duration(minutes: 10));
-      return _json(request.response, HttpStatus.ok, {'ok': true});
     } catch (e) {
-      return _json(request.response, HttpStatus.badGateway, {'error': _clean(e)});
+      error = _clean(e);
     }
+    if (error != null) {
+      return _json(request.response, HttpStatus.badGateway, {'error': error});
+    }
+    return _json(request.response, HttpStatus.ok, {'ok': true});
   }
 
   Future<void> _text(HttpRequest request) async {
@@ -360,13 +366,17 @@ class WebServerService {
     if (text.isEmpty) {
       return _json(request.response, HttpStatus.badRequest, {'error': 'Kein Text.'});
     }
+    String? error;
     try {
       await onAddText(text);
       contentChanged();
-      return _json(request.response, HttpStatus.ok, {'ok': true});
     } catch (e) {
-      return _json(request.response, HttpStatus.badRequest, {'error': _clean(e)});
+      error = _clean(e);
     }
+    if (error != null) {
+      return _json(request.response, HttpStatus.badRequest, {'error': error});
+    }
+    return _json(request.response, HttpStatus.ok, {'ok': true});
   }
 
   Future<void> _upload(HttpRequest request) async {

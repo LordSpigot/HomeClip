@@ -75,13 +75,17 @@ class ExportService {
     }
   }
 
+  /// FOLDERID_Pictures. Written out because the analyzer only sees the
+  /// non-Windows stub of `WindowsKnownFolder`, which has no getters.
+  static const _folderIdPictures = '{33E28130-4E1E-4676-835A-98395C3BC3BB}';
+
   /// Windows: copies the file into the user's Pictures\HomeClip folder
   /// (follows a OneDrive/redirected Pictures folder). Never overwrites.
   Future<String> saveToPicturesFolder(ClipItem item) async {
     final source = _localPath(item);
     String? pictures;
     try {
-      pictures = await PathProviderWindows().getPath(WindowsKnownFolder.Pictures);
+      pictures = await PathProviderWindows().getPath(_folderIdPictures);
     } catch (_) {}
     pictures ??= path.join(Platform.environment['USERPROFILE'] ?? '.', 'Pictures');
     final folder = Directory(path.join(pictures, 'HomeClip'));
