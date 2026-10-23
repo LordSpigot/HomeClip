@@ -228,6 +228,59 @@ if runner.exists():
         '  // Attach to console when present',
         'Windows single instance',
     )
+    # Window/taskbar icon follows the Windows light/dark setting, like the
+    # in-app logo. The .exe/Explorer icon stays the light variant (Windows
+    # has no theme-dependent file icons for desktop apps).
+    patch_text(runner / 'resource.h',
+               '#define IDI_APP_ICON                    101\n',
+               '#define IDI_APP_ICON                    101\n'
+               '#define IDI_APP_ICON_DARK               102\n',
+               'Windows dark icon id')
+    patch_text(runner / 'Runner.rc',
+               'IDI_APP_ICON            ICON                    "resources\\\\app_icon.ico"\n',
+               'IDI_APP_ICON            ICON                    "resources\\\\app_icon.ico"\n'
+               'IDI_APP_ICON_DARK       ICON                    "resources\\\\app_icon_dark.ico"\n',
+               'Windows dark icon resource')
+    win32 = runner / 'win32_window.cpp'
+    patch_text(
+        win32,
+        '    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,\n'
+        '                          &enable_dark_mode, sizeof(enable_dark_mode));\n'
+        '  }\n',
+        '    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,\n'
+        '                          &enable_dark_mode, sizeof(enable_dark_mode));\n'
+        '  }\n'
+        '  // HomeClip: light/dark window and taskbar icon.\n'
+        '  const int icon_id =\n'
+        '      (result == ERROR_SUCCESS && light_mode == 0) ? IDI_APP_ICON_DARK : IDI_APP_ICON;\n'
+        '  HINSTANCE icon_instance = GetModuleHandle(nullptr);\n'
+        '  HICON icon_big = static_cast<HICON>(LoadImage(\n'
+        '      icon_instance, MAKEINTRESOURCE(icon_id), IMAGE_ICON,\n'
+        '      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));\n'
+        '  HICON icon_small = static_cast<HICON>(LoadImage(\n'
+        '      icon_instance, MAKEINTRESOURCE(icon_id), IMAGE_ICON,\n'
+        '      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));\n'
+        '  if (icon_big != nullptr) {\n'
+        '    SendMessage(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big));\n'
+        '  }\n'
+        '  if (icon_small != nullptr) {\n'
+        '    SendMessage(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small));\n'
+        '  }\n',
+        'Windows themed window icon',
+    )
+    # Switching Windows between light and dark sends ImmersiveColorSet.
+    patch_text(
+        win32,
+        '    case WM_DWMCOLORIZATIONCOLORCHANGED:\n',
+        '    case WM_SETTINGCHANGE:\n'
+        '      if (lparam != 0 &&\n'
+        '          lstrcmpW(reinterpret_cast<LPCWSTR>(lparam), L"ImmersiveColorSet") == 0) {\n'
+        '        UpdateTheme(hwnd);\n'
+        '      }\n'
+        '      break;\n'
+        '    case WM_DWMCOLORIZATIONCOLORCHANGED:\n',
+        'Windows theme change listener',
+    )
     rc = runner / 'Runner.rc'
     for key in ('FileDescription', 'ProductName'):
         patch_text(rc, f'VALUE "{key}", "homeclip" "\\0"',
@@ -251,7 +304,7 @@ if runner.exists():
         '    }\n',
         'Windows minimum size',
     )
-    print(f'Windows: branding applied ({copied} file: app_icon.ico), title "{APP_NAME}", min size 380x560, single instance')
+    print(f'Windows: branding applied ({copied} files: light + dark app icon), title "{APP_NAME}", min size 380x560, single instance')
 
 if not manifest.exists() and not plist.exists() and not runner.exists():
     print('No Android/iOS/Windows platform in this job: nothing to patch')

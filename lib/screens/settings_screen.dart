@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/app_controller.dart';
+import '../services/export_service.dart';
 import '../theme/app_theme.dart';
 import '../version.dart';
 import '../widgets/glass_surface.dart';
@@ -198,9 +199,26 @@ class SettingsScreen extends StatelessWidget {
                         selected: {settings.autoDownloadBytes},
                         onSelectionChanged: (s) => controller.setAutoDownloadBytes(s.first),
                       ),
+                      if (ExportService.supportsAutoSave) ...[
+                        const SizedBox(height: 8),
+                        const Divider(),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: settings.autoSavePhotos,
+                          onChanged: controller.setAutoSavePhotos,
+                          title: const Text('Neue Fotos automatisch sichern'),
+                          subtitle: Text(
+                            'Fotos von deinen anderen Geräten landen nach dem Empfang '
+                            'sofort in: ${ExportService.autoSaveTargetLabel}.'
+                            '${controller.autoSaveError != null ? '\nLetzter Fehler: ${controller.autoSaveError}' : ''}',
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
+                const SectionLabel('Webserver im Heimnetz'),
+                _WebServerPanel(controller: controller),
                 if (desktop) ...[
                   const SectionLabel('Tastenkürzel'),
                   GlassSurface(
@@ -353,6 +371,126 @@ class _Shortcut extends StatelessWidget {
             ),
             child: Text(keys, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Switch + addresses + PIN for the browser access.
+class _WebServerPanel extends StatelessWidget {
+  const _WebServerPanel({required this.controller});
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    final running = controller.webRunning;
+    final urls = controller.webUrls;
+    return GlassSurface(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            value: running || controller.webStarting,
+            onChanged: controller.webStarting ? null : controller.setWebServer,
+            secondary: Icon(
+              Icons.language_rounded,
+              color: running ? palette.online : palette.muted,
+            ),
+            title: const Text('Ablage im Browser freigeben'),
+            subtitle: Text(
+              running
+                  ? 'Aktiv – schließt automatisch, wenn HomeClip beendet wird.'
+                  : 'Andere Geräte im WLAN öffnen deine Ablage im Browser: ansehen, '
+                      'laden und hochladen. Mit PIN geschützt.',
+            ),
+          ),
+          if (controller.webError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                controller.webError!,
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
+          if (running) ...[
+            const SizedBox(height: 8),
+            if (urls.isEmpty)
+              Text(
+                'Keine WLAN-Adresse gefunden. Ist das Gerät mit dem Heimnetz verbunden?',
+                style: theme.textTheme.bodySmall,
+              ),
+            for (final url in urls)
+              _CopyRow(label: 'Adresse', value: url),
+            _CopyRow(
+              label: 'PIN',
+              value: controller.webPin ?? '',
+              big: true,
+              trailing: IconButton(
+                tooltip: 'Neue PIN (meldet alle Browser ab)',
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: controller.regenerateWebPin,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Adresse im Browser eines anderen Geräts im selben WLAN eingeben und PIN '
+              'eintippen. Die Verbindung ist unverschlüsselt (http) – nur im eigenen '
+              'Heimnetz verwenden.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CopyRow extends StatelessWidget {
+  const _CopyRow({required this.label, required this.value, this.big = false, this.trailing});
+  final String label;
+  final String value;
+  final bool big;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 72,
+            child: Text(label, style: theme.textTheme.labelSmall),
+          ),
+          Expanded(
+            child: SelectableText(
+              value,
+              style: (big ? theme.textTheme.titleLarge : theme.textTheme.bodyLarge)?.copyWith(
+                fontFeatures: const [FontFeature.tabularFigures()],
+                letterSpacing: big ? 4 : null,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '$label kopieren',
+            icon: const Icon(Icons.copy_rounded, size: 20),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: value));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(SnackBar(content: Text('$label kopiert')));
+              }
+            },
+          ),
+          ?trailing,
         ],
       ),
     );

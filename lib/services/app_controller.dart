@@ -12,9 +12,11 @@ import '../models/clip_item.dart';
 import '../models/hlc.dart';
 import '../models/peer.dart';
 import 'device_identity_service.dart';
+import 'export_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
+import 'web_server_service.dart';
 
 /// Longest text entry HomeClip accepts (characters). Matches the limit of
 /// the clipboard preview and keeps sync frames well below [maxFrameBytes].
@@ -43,6 +45,24 @@ class AppController extends ChangeNotifier {
   bool _notifyScheduled = false;
   bool _disposed = false;
 
+  // ---- Web server (never persisted: off again after the app was closed).
+  WebServerService? _web;
+  bool _webWanted = false;
+  bool webStarting = false;
+  String? webError;
+  bool get webRunning => _web?.running ?? false;
+  String? get webPin => webRunning ? _web!.pin : null;
+  List<String> get webUrls {
+    if (!webRunning) return const [];
+    final addresses = p2p?.localAddresses ?? const <String>[];
+    return [for (final ip in addresses) 'http://$ip:${_web!.port}'];
+  }
+
+  // ---- Automatic photo saving.
+  Future<void> _autoSaveChain = Future<void>.value();
+  String? lastAutoSave;
+  String? autoSaveError;
+
   /// Network callbacks fire in bursts (one connect = several status updates).
   /// Collapse them into one rebuild per microtask instead of one per event.
   void _notifySoon() {
@@ -50,6 +70,7 @@ class AppController extends ChangeNotifier {
     _notifyScheduled = true;
     scheduleMicrotask(() {
       _notifyScheduled = false;
+      _web?.contentChanged();
       if (!_disposed) notifyListeners();
     });
   }
@@ -93,6 +114,7 @@ class AppController extends ChangeNotifier {
   Future<void> initialize({void Function(String step)? onStep}) async {
     onStep?.call('Lade Ablage');
     await storage.initialize();
+    storage.onPayloadWritten = _onPayloadWritten;
     onStep?.call('Erkenne Gerätenamen');
     // Device info is cosmetic: never let a slow native call block the start.
     detectedDeviceName = await deviceIdentityService
@@ -151,6 +173,7 @@ class AppController extends ChangeNotifier {
     detectedDeviceName = await deviceIdentityService.detectName();
     settings = settings!.copyWith(deviceName: detectedDeviceName);
     await settingsService.save(settings!);
+    p2p?.settings = settings!;
     // DNS-SD service identity stays stable; the human name is exchanged in the handshake.
     notifyListeners();
   }
@@ -235,7 +258,7 @@ class AppController extends ChangeNotifier {
       sizeBytes: utf8.encode(value).length,
     );
     await storage.upsertLocal(item);
-    notifyListeners();
+    _contentChanged();
     unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
@@ -274,25 +297,39 @@ class AppController extends ChangeNotifier {
       );
     }
 
-    final file = File(picked.path!);
-    final length = await file.length();
-    final mime = lookupMimeType(picked.path!);
-    final inferred =
-        requestedKind == ClipKind.file ? _kindFromMime(mime) : requestedKind;
+    await addFileFromPath(
+      picked.path!,
+      fileName: picked.name,
+      kind: requestedKind == ClipKind.file ? null : requestedKind,
+    );
+  }
+
+  /// Adds a file from [sourcePath] (copied into HomeClip's storage). Used by
+  /// the picker and by uploads through the web server. [kind] null = infer
+  /// from the MIME type.
+  Future<void> addFileFromPath(
+    String sourcePath, {
+    required String fileName,
+    String? mimeType,
+    ClipKind? kind,
+  }) async {
+    if (settings == null) throw StateError('HomeClip ist noch nicht eingerichtet.');
+    final length = await File(sourcePath).length();
+    final mime = mimeType ?? lookupMimeType(fileName) ?? lookupMimeType(sourcePath);
     final stamp = clock!.tick();
     final metadata = ClipItem(
       id: const Uuid().v4(),
-      kind: inferred,
+      kind: kind ?? _kindFromMime(mime),
       createdAt: DateTime.now().toUtc(),
       createdHlc: stamp.encode(),
       revisionHlc: stamp.encode(),
       originDeviceId: settings!.deviceId,
-      fileName: picked.name,
+      fileName: fileName,
       mimeType: mime,
       sizeBytes: length,
     );
-    await storage.importFile(metadata, picked.path!);
-    notifyListeners();
+    await storage.importFile(metadata, sourcePath);
+    _contentChanged();
     unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
@@ -313,30 +350,132 @@ class AppController extends ChangeNotifier {
       item.id,
       revisionHlc: clock!.tick().encode(),
     );
-    notifyListeners();
+    _contentChanged();
     unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
   Future<void> downloadItem(ClipItem item) async {
     if (item.hasLocalPayload) return;
-    await p2p?.download(item.id);
-    notifyListeners();
+    final network = p2p;
+    if (network == null) {
+      throw StateError('Das HomeClip-Netzwerk ist noch nicht gestartet.');
+    }
+    await network.download(item.id);
+    _contentChanged();
   }
 
   Future<void> resumeNetworking() async {
     await p2p?.refreshAfterResume();
+    // iOS/Android close listening sockets of suspended apps: bring the web
+    // server back if the user had it on.
+    if (_webWanted && !webRunning) unawaited(setWebServer(true));
   }
 
   /// Called when the app leaves the foreground. Only mobile platforms pause
-  /// periodic work; a minimized Windows window keeps syncing.
+  /// periodic work; a minimized Windows window keeps syncing (and serving).
   void pauseNetworking() {
-    if (Platform.isAndroid || Platform.isIOS) p2p?.pauseForBackground();
+    if (Platform.isAndroid || Platform.isIOS) {
+      p2p?.pauseForBackground();
+      // A suspended phone cannot answer anyway; restarted on resume.
+      unawaited(_web?.stop());
+    }
+  }
+
+  /// The app is being closed: the web server must not outlive it.
+  Future<void> shutdown() async {
+    _webWanted = false;
+    await _web?.stop();
+    _web = null;
+  }
+
+  void _contentChanged() {
+    _web?.contentChanged();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ web server --
+
+  Future<void> setWebServer(bool enabled) async {
+    _webWanted = enabled;
+    webError = null;
+    if (!enabled) {
+      await _web?.stop();
+      notifyListeners();
+      return;
+    }
+    if (webRunning || webStarting) return;
+    webStarting = true;
+    notifyListeners();
+    try {
+      _web ??= WebServerService(
+        storage: storage,
+        deviceName: () => settings?.deviceName ?? detectedDeviceName,
+        onUploadFile: (path, name, mime) =>
+            addFileFromPath(path, fileName: name, mimeType: mime),
+        onAddText: addText,
+        onFetch: downloadItem,
+      );
+      await _web!.start();
+    } catch (e) {
+      webError = 'Webserver konnte nicht starten: $e';
+      _webWanted = false;
+    } finally {
+      webStarting = false;
+      notifyListeners();
+    }
+  }
+
+  void regenerateWebPin() {
+    _web?.regeneratePin();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------- automatic photo save --
+
+  void _onPayloadWritten(ClipItem item) {
+    final current = settings;
+    if (current == null || !current.autoSavePhotos) return;
+    if (!ExportService.supportsAutoSave) return;
+    if (item.kind != ClipKind.image) return;
+    // Own photos already are in this device's gallery.
+    if (item.originDeviceId == current.deviceId) return;
+    final since = current.autoSaveSince;
+    if (since != null && item.createdAt.isBefore(since)) return;
+    if (storage.isExported(item.id)) return;
+    // One after another: avoids parallel permission dialogs on iOS.
+    _autoSaveChain = _autoSaveChain.then((_) async {
+      if (storage.isExported(item.id)) return;
+      final latest = storage.byId(item.id);
+      if (latest == null || latest.isDeleted || !latest.hasLocalPayload) return;
+      try {
+        await ExportService(storage).autoSavePhoto(latest);
+        await storage.markExported(item.id);
+        lastAutoSave = latest.fileName ?? 'Foto';
+        autoSaveError = null;
+      } catch (e) {
+        autoSaveError = '$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), '');
+      }
+      _notifySoon();
+    });
+  }
+
+  Future<void> setAutoSavePhotos(bool value) async {
+    if (settings == null) return;
+    settings = settings!.copyWith(
+      autoSavePhotos: value,
+      // Switching it on again starts from now, not with the whole history.
+      autoSaveSince: value ? DateTime.now().toUtc() : null,
+    );
+    await settingsService.save(settings!);
+    p2p?.settings = settings!;
+    notifyListeners();
   }
 
   Future<void> setTheme(String value) async {
     if (settings == null) return;
     settings = settings!.copyWith(themeMode: value);
     await settingsService.save(settings!);
+    p2p?.settings = settings!;
     notifyListeners();
   }
 
@@ -344,12 +483,16 @@ class AppController extends ChangeNotifier {
     if (settings == null) return;
     settings = settings!.copyWith(autoDownloadBytes: value);
     await settingsService.save(settings!);
+    p2p?.settings = settings!;
     notifyListeners();
+    // A higher limit applies right away to files that are already listed.
+    unawaited(p2p?.syncNow() ?? Future<void>.value());
   }
 
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_web?.stop());
     unawaited(p2p?.stop());
     super.dispose();
   }

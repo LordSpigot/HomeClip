@@ -29,7 +29,10 @@ class P2PService {
   /// Changes are pushed immediately via 'poke'; this only catches misses.
   static const maintenanceInterval = Duration(seconds: 20);
 
-  final AppSettings settings;
+  /// Updated by AppController whenever the user changes a setting, so the
+  /// auto-download limit and device name apply immediately (in 0.7.1 they
+  /// only took effect after restarting the app).
+  AppSettings settings;
   final StorageService storage;
   final HybridLogicalClock clock;
   final VoidCallback onChanged;

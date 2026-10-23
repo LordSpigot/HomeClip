@@ -1,6 +1,6 @@
 ﻿; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
 #ifndef AppVersion
-#define AppVersion "0.7.1"
+#define AppVersion "0.8.0"
 #endif
 ; Target architecture, passed by CI via /DAppArch=x64 or /DAppArch=arm64.
 ; arm64 = native build for Windows on Arm (e.g. Surface Laptop 7th Edition
@@ -52,7 +52,7 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Desktop-Symbol erstellen"; GroupDescription: "Zusätzliche Symbole:"; Flags: unchecked
-Name: "firewall"; Description: "Windows-Firewall: HomeClip im privaten Heimnetz erlauben (TCP 45873)"; GroupDescription: "Netzwerk:"; Check: IsAdminInstallMode
+Name: "firewall"; Description: "Windows-Firewall: HomeClip im privaten Heimnetz erlauben (Sync 45873 + Webserver)"; GroupDescription: "Netzwerk:"; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#BuildOutput}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -65,7 +65,7 @@ Name: "{autodesktop}\HomeClip"; Filename: "{app}\homeclip.exe"; Tasks: desktopic
 ; Only for "all users" installs (admin): a private-profile inbound rule, so
 ; other devices can reach HomeClip without the first-start firewall prompt.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""HomeClip"""; Flags: runhidden; Tasks: firewall
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""HomeClip"" dir=in action=allow program=""{app}\homeclip.exe"" protocol=TCP localport=45873 profile=private enable=yes"; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""HomeClip"" dir=in action=allow program=""{app}\homeclip.exe"" protocol=TCP profile=private enable=yes"; Flags: runhidden; Tasks: firewall
 Filename: "{app}\homeclip.exe"; Description: "HomeClip starten"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

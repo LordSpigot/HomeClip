@@ -262,6 +262,9 @@ class _HomeClipAppState extends State<HomeClipApp>
         unawaited(widget.controller.resumeNetworking());
       case AppLifecycleState.paused:
         widget.controller.pauseNetworking();
+      case AppLifecycleState.detached:
+        // App is closing: shut the web server down with it.
+        unawaited(widget.controller.shutdown());
       default:
         break;
     }

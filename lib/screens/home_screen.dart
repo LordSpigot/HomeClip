@@ -234,6 +234,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 starting: controller.networkStarting,
                 onTap: _showPeers,
               ),
+              if (controller.webRunning)
+                IconButton(
+                  tooltip: 'Webserver aktiv – PIN ${controller.webPin ?? ''}',
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SettingsScreen(controller: controller),
+                    ),
+                  ),
+                  icon: Icon(Icons.language_rounded, color: HomeClipPalette.of(context).online),
+                ),
               const SizedBox(width: 4),
               SyncActionButton(
                 syncing: controller.syncing,

@@ -83,13 +83,52 @@ def pill(rect) -> str:
             f'H{x + r:g} A{r:g} {r:g} 0 0 1 {x + r:g} {y:g} Z')
 
 
-GLYPH_SCALE = 0.085  # keeps the glyph inside the 66 dp adaptive-icon safe zone
+# The launcher shows the inner 72 of the 108 dp adaptive canvas. 0.0705 makes
+# the house take the same share of the visible icon as on iOS and Windows
+# (~54 %); 0.085 (until 0.7.1) made the Android glyph visibly larger.
+GLYPH_SCALE = 0.0705
 GLYPH_SHIFT = 54 - 512 * GLYPH_SCALE
 
 
+def _stroke_attr(stroke: str) -> tuple[str, str]:
+    """Plain colour, or 'gradient' for the dark-mode glyph gradient."""
+    if stroke != 'gradient':
+        return f'android:strokeColor="{stroke}"', ''
+    # Same direction as the gD gradient in logo.py, in 1024 canvas units.
+    gradient = f'''
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="{0.2 * 1024:.0f}"
+                    android:startY="{0.2 * 1024:.0f}"
+                    android:endX="{0.8 * 1024:.0f}"
+                    android:endY="{0.85 * 1024:.0f}">
+                    <item android:offset="0" android:color="#FF{logo.GLYPH_DARK_A[1:]}" />
+                    <item android:offset="1" android:color="#FF{logo.GLYPH_DARK_B[1:]}" />
+                </gradient>
+            </aapt:attr>'''
+    return '', gradient
+
+
 def android_glyph(stroke: str, line1: str, line2: str) -> str:
+    stroke_color, stroke_gradient = _stroke_attr(stroke)
+    if stroke_gradient:
+        house = f'''        <path
+            android:pathData="{logo.HOUSE}"
+            android:strokeWidth="{logo.STROKE}"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round">{stroke_gradient}
+        </path>'''
+    else:
+        house = f'''        <path
+            android:pathData="{logo.HOUSE}"
+            {stroke_color}
+            android:strokeWidth="{logo.STROKE}"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />'''
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
@@ -99,12 +138,7 @@ def android_glyph(stroke: str, line1: str, line2: str) -> str:
         android:scaleY="{GLYPH_SCALE}"
         android:translateX="{GLYPH_SHIFT:.3f}"
         android:translateY="{GLYPH_SHIFT:.3f}">
-        <path
-            android:pathData="{logo.HOUSE}"
-            android:strokeColor="{stroke}"
-            android:strokeWidth="{logo.STROKE}"
-            android:strokeLineJoin="round"
-            android:strokeLineCap="round" />
+{house}
         <path android:fillColor="{line1}" android:pathData="{pill(logo.LINE1)}" />
         <path android:fillColor="{line2}" android:pathData="{pill(logo.LINE2)}" />
     </group>
@@ -112,7 +146,19 @@ def android_glyph(stroke: str, line1: str, line2: str) -> str:
 '''
 
 
-def android_background() -> str:
+def android_background(dark: bool = False) -> str:
+    # Same base gradient + soft glow as logo.svg(), so the Android tile looks
+    # exactly like the iOS and Windows icons.
+    if dark:
+        start, end = logo.NIGHT_TOP, logo.NIGHT_BOTTOM
+        coords = 'android:startX="54" android:startY="0" android:endX="54" android:endY="108"'
+        glow = ('android:centerX="54" android:centerY="45.4" android:gradientRadius="59.4"',
+                f'#61{logo.VIOLET[1:]}', f'#00{logo.VIOLET[1:]}', '1')
+    else:
+        start, end = logo.VIOLET, logo.INDIGO
+        coords = 'android:startX="0" android:startY="0" android:endX="108" android:endY="108"'
+        glow = ('android:centerX="27" android:centerY="16.2" android:gradientRadius="97.2"',
+                '#47FFFFFF', '#00FFFFFF', '0.6')
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -124,12 +170,19 @@ def android_background() -> str:
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="0"
-                android:startY="0"
-                android:endX="108"
-                android:endY="108">
-                <item android:offset="0" android:color="#FF{logo.VIOLET[1:]}" />
-                <item android:offset="1" android:color="#FF{logo.INDIGO[1:]}" />
+                {coords}>
+                <item android:offset="0" android:color="#FF{start[1:]}" />
+                <item android:offset="1" android:color="#FF{end[1:]}" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                {glow[0]}>
+                <item android:offset="0" android:color="{glow[1]}" />
+                <item android:offset="{glow[3]}" android:color="{glow[2]}" />
             </gradient>
         </aapt:attr>
     </path>
@@ -197,6 +250,10 @@ def build_android(r: Renderer):
         canvas = Image.new('RGBA', (px, px), (0, 0, 0, 0))
         canvas.paste(tile, (round(px / 12), round(px / 12)), tile)
         save_png(canvas, res / f'mipmap-{dpi}/ic_launcher.png')
+        dark = r.png(dark_tile, px - 2 * round(px / 12))
+        canvas = Image.new('RGBA', (px, px), (0, 0, 0, 0))
+        canvas.paste(dark, (round(px / 12), round(px / 12)), dark)
+        save_png(canvas, res / f'mipmap-night-{dpi}/ic_launcher.png')
     for dpi, factor in splash.items():
         size = round(112 * factor)
         save_png(r.png(light_tile, size), res / f'drawable-{dpi}/splash_logo.png')
@@ -205,6 +262,11 @@ def build_android(r: Renderer):
     write(res / 'drawable/ic_launcher_background.xml', android_background())
     write(res / 'drawable/ic_launcher_foreground.xml',
           android_glyph('#FFFFFFFF', f'#FF{logo.CYAN[1:]}', '#FFFFFFFF'))
+    # Dark mode: launchers that resolve resources with the night qualifier
+    # (e.g. Pixel Launcher) show the same dark tile as iOS and Windows.
+    write(res / 'drawable-night/ic_launcher_background.xml', android_background(dark=True))
+    write(res / 'drawable-night/ic_launcher_foreground.xml',
+          android_glyph('gradient', f'#FF{logo.CYAN[1:]}', f'#FF{logo.GLYPH_DARK_A[1:]}'))
     write(res / 'drawable/ic_launcher_monochrome.xml',
           android_glyph('#FFFFFFFF', '#FFFFFFFF', '#FFFFFFFF'))
     write(res / 'drawable/launch_background.xml', LAUNCH_BACKGROUND)
@@ -240,8 +302,9 @@ def build_ios(r: Renderer):
     icon = assets / 'AppIcon.appiconset'
     # Main icon must be opaque (App Store rejects alpha).
     save_png(r.png(logo.svg('light'), 1024, transparent=False), icon / 'AppIcon.png', opaque=True)
-    # Dark: transparent background so iOS supplies its own dark plate.
-    save_png(r.png(logo.svg('dark', transparent=True), 1024), icon / 'AppIcon-Dark.png')
+    # Dark: the same opaque night tile as Android/Windows (until 0.7.1 it was
+    # transparent and looked different from the other platforms).
+    save_png(r.png(logo.svg('dark'), 1024, transparent=False), icon / 'AppIcon-Dark.png', opaque=True)
     # Tinted: greyscale on black; iOS recolours it.
     save_png(r.png(logo.svg('tinted'), 1024, transparent=False).convert('L').convert('RGB'), icon / 'AppIcon-Tinted.png', opaque=True)
     base = {'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'}
@@ -277,12 +340,16 @@ def build_ios(r: Renderer):
 
 def build_windows(r: Renderer):
     sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
-    # Small sizes get an enlarged glyph so it stays legible in Explorer/taskbar.
-    frames = [r.png(logo.svg('light', shape='squircle', scale=1.25 if s <= 32 else 1.0), s)
-              for s in sizes]
-    target = PLATFORM / 'windows/runner/resources/app_icon.ico'
-    target.parent.mkdir(parents=True, exist_ok=True)
-    frames[-1].save(target, format='ICO', sizes=[(s, s) for s in sizes], append_images=frames[:-1])
+    # app_icon.ico (light) is the file/Explorer/installer icon; the runner
+    # switches the window/taskbar icon to app_icon_dark.ico in dark mode
+    # (see tool/patch_platforms.py). Small sizes get a slightly enlarged
+    # glyph so it stays legible at 16-32 px.
+    for variant, name in (('light', 'app_icon.ico'), ('dark', 'app_icon_dark.ico')):
+        frames = [r.png(logo.svg(variant, shape='squircle', scale=1.15 if s <= 32 else 1.0), s)
+                  for s in sizes]
+        target = PLATFORM / f'windows/runner/resources/{name}'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        frames[-1].save(target, format='ICO', sizes=[(s, s) for s in sizes], append_images=frames[:-1])
 
 
 def build_marketing(r: Renderer):

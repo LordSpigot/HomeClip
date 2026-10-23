@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_saver/file_saver.dart';
 import 'package:path/path.dart' as path;
+import 'package:path_provider_windows/path_provider_windows.dart';
 
 import '../models/clip_item.dart';
 import 'storage_service.dart';
@@ -52,7 +53,51 @@ class ExportService {
     return output != null;
   }
 
-  Future<void> saveToPhotos(ClipItem item) async {
+  /// Whether photos can be saved automatically on this platform.
+  static bool get supportsAutoSave =>
+      Platform.isIOS || Platform.isAndroid || Platform.isWindows;
+
+  /// Where automatic saving puts photos, for the settings screen.
+  static String get autoSaveTargetLabel {
+    if (Platform.isIOS) return 'Fotos-App';
+    if (Platform.isAndroid) return 'Galerie, Album „HomeClip“';
+    if (Platform.isWindows) return 'Bilder\\HomeClip';
+    return '–';
+  }
+
+  /// Saves a received photo: Photos (iOS), Gallery album "HomeClip"
+  /// (Android) or Pictures\HomeClip (Windows).
+  Future<void> autoSavePhoto(ClipItem item) async {
+    if (Platform.isWindows) {
+      await saveToPicturesFolder(item);
+    } else {
+      await saveToPhotos(item, album: 'HomeClip');
+    }
+  }
+
+  /// Windows: copies the file into the user's Pictures\HomeClip folder
+  /// (follows a OneDrive/redirected Pictures folder). Never overwrites.
+  Future<String> saveToPicturesFolder(ClipItem item) async {
+    final source = _localPath(item);
+    String? pictures;
+    try {
+      pictures = await PathProviderWindows().getPath(WindowsKnownFolder.Pictures);
+    } catch (_) {}
+    pictures ??= path.join(Platform.environment['USERPROFILE'] ?? '.', 'Pictures');
+    final folder = Directory(path.join(pictures, 'HomeClip'));
+    await folder.create(recursive: true);
+    final name = _displayName(item);
+    final base = path.basenameWithoutExtension(name);
+    final ext = path.extension(name);
+    var target = File(path.join(folder.path, name));
+    for (var i = 2; await target.exists(); i++) {
+      target = File(path.join(folder.path, '$base ($i)$ext'));
+    }
+    await File(source).copy(target.path);
+    return target.path;
+  }
+
+  Future<void> saveToPhotos(ClipItem item, {String? album}) async {
     if (item.kind != ClipKind.image && item.kind != ClipKind.video) {
       throw StateError('Nur Bilder und Videos können in Fotos gespeichert werden.');
     }
@@ -69,6 +114,7 @@ class ExportService {
       fileExtension: extension,
       mimeType: mime,
       customMimeType: item.mimeType ?? (item.kind == ClipKind.image ? 'image/jpeg' : 'video/mp4'),
+      album: album,
     );
   }
 }

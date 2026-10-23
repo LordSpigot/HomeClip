@@ -24,12 +24,50 @@ class StorageService {
   Future<void>? _saveRunning;
   bool _saveAgain = false;
 
+  /// Called after a payload received from another device was stored
+  /// completely (pull or push). Used for "save new photos to the gallery".
+  void Function(ClipItem item)? onPayloadWritten;
+
+  // Ids already copied into Photos/Gallery/Pictures (device-local).
+  final Set<String> _exported = {};
+  File? _exportedFile;
+
+  bool isExported(String id) => _exported.contains(id);
+
+  /// Scratch folder for browser uploads (emptied on every start).
+  Future<Directory> webUploadDirectory() async {
+    final dir = Directory(p.join(_root!.path, 'web-uploads'));
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<void> markExported(String id) async {
+    if (!_exported.add(id) || _exportedFile == null) return;
+    try {
+      await _exportedFile!.writeAsString(jsonEncode(_exported.toList()), flush: true);
+    } catch (_) {
+      // Worst case a photo is saved twice after a restart.
+    }
+  }
+
   Future<void> initialize() async {
     final base = await getApplicationSupportDirectory();
     _root = Directory(p.join(base.path, 'homeclip'));
     _payloadDir = Directory(p.join(_root!.path, 'payloads'));
     _indexFile = File(p.join(_root!.path, 'index.json'));
     await _payloadDir!.create(recursive: true);
+    // Leftovers of an interrupted browser upload.
+    try {
+      final uploads = Directory(p.join(_root!.path, 'web-uploads'));
+      if (await uploads.exists()) await uploads.delete(recursive: true);
+    } catch (_) {}
+    _exportedFile = File(p.join(_root!.path, 'gallery_saved.json'));
+    try {
+      if (await _exportedFile!.exists()) {
+        final raw = jsonDecode(await _exportedFile!.readAsString()) as List<dynamic>;
+        _exported.addAll(raw.whereType<String>());
+      }
+    } catch (_) {}
     if (await _indexFile!.exists()) {
       try {
         final raw = jsonDecode(await _indexFile!.readAsString()) as List<dynamic>;
@@ -196,6 +234,9 @@ class StorageService {
     final item = current.copyWith(localFileName: localName);
     _items[item.id] = item;
     await _saveIndex();
+    try {
+      onPayloadWritten?.call(item);
+    } catch (_) {}
     return item;
   }
 
