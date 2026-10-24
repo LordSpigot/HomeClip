@@ -61,6 +61,19 @@ jobs:
             || { echo "::error::tool/homeclip.iss passt nicht zu pubspec.yaml ($version)"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # flutter build bundle runs build hooks that need the Android SDK.
+      # GitHub's Ubuntu image ships it; the own server gets it once here.
+      - name: Set up Java 17 (own server)
+        if: ${{ inputs.runner == 'server' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK (own server)
+        if: ${{ inputs.runner == 'server' }}
+        uses: android-actions/setup-android@v3
+
       - name: Set up pinned Flutter
         uses: subosito/flutter-action@v2
         with:
