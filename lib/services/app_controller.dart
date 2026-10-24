@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../models/battery_info.dart';
@@ -323,6 +324,12 @@ class AppController extends ChangeNotifier {
       ClipKind.text => FileType.any,
     };
 
+    // Remove the picker's temp copies first: the iOS photo picker reuses
+    // fixed temp names (e.g. for Live Photos), so a leftover from an earlier
+    // pick can never be handed out again.
+    try {
+      await FilePicker.clearTemporaryFiles();
+    } catch (_) {}
     final picked = await FilePicker.pickFile(
       type: type,
       // iPhone photos are HEIC by default. Windows (and older Android) can't
@@ -360,21 +367,86 @@ class AppController extends ChangeNotifier {
     if (settings == null) throw StateError('HomeClip ist noch nicht eingerichtet.');
     final length = await File(sourcePath).length();
     final mime = mimeType ?? lookupMimeType(fileName) ?? lookupMimeType(sourcePath);
+    final resolvedKind = kind ?? _kindFromMime(mime);
+    final hash = await StorageService.hashFile(sourcePath);
+
+    // Exactly the same content is already in the list: do not add a copy.
+    // (This also makes a picker that hands out a stale file visible.)
+    for (final existing in storage.visibleItems) {
+      if (existing.sha256 == hash) {
+        throw StateError(
+          'Diese Datei ist schon in der Ablage („${existing.fileName ?? 'Datei'}“).',
+        );
+      }
+    }
+
+    final now = DateTime.now();
     final stamp = clock!.tick();
     final metadata = ClipItem(
       id: const Uuid().v4(),
-      kind: kind ?? _kindFromMime(mime),
-      createdAt: DateTime.now().toUtc(),
+      kind: resolvedKind,
+      createdAt: now.toUtc(),
       createdHlc: stamp.encode(),
       revisionHlc: stamp.encode(),
       originDeviceId: settings!.deviceId,
-      fileName: fileName,
+      fileName: uniqueFileName(
+        fileName,
+        kind: resolvedKind,
+        now: now,
+        taken: {
+          for (final item in storage.visibleItems)
+            if (item.fileName != null) item.fileName!.toLowerCase(),
+        },
+      ),
       mimeType: mime,
       sizeBytes: length,
+      sha256: hash,
     );
     await storage.importFile(metadata, sourcePath);
     _contentChanged();
     unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+  }
+
+  /// Keeps the original name unless it is already used in the list. Phones
+  /// often give every photo the same name ("image.jpg" from Safari, Live
+  /// Photos on iOS), which made different photos indistinguishable.
+  /// Photos/videos then get a date-time name, other files a "(2)" suffix.
+  static String uniqueFileName(
+    String original, {
+    required ClipKind kind,
+    required DateTime now,
+    required Set<String> taken,
+  }) {
+    var name = original.trim().isEmpty ? 'Datei' : original.trim();
+    final media = kind == ClipKind.image || kind == ClipKind.video;
+    if (!taken.contains(name.toLowerCase()) && !(media && _isGenericName(name))) {
+      return name;
+    }
+    final ext = p.extension(name);
+    String two(int v) => v.toString().padLeft(2, '0');
+    final stamp = '${now.year}-${two(now.month)}-${two(now.day)} '
+        '${two(now.hour)}.${two(now.minute)}.${two(now.second)}';
+    final base = switch (kind) {
+      ClipKind.image => 'Foto $stamp',
+      ClipKind.video => 'Video $stamp',
+      _ => p.basenameWithoutExtension(name),
+    };
+    name = '$base$ext';
+    for (var i = 2; taken.contains(name.toLowerCase()); i++) {
+      name = '$base ($i)$ext';
+    }
+    return name;
+  }
+
+  /// Names that say nothing about the photo: Safari ("image.jpg"), iOS
+  /// edits ("FullSizeRender"), pickers' temp names, UUIDs.
+  static bool _isGenericName(String name) {
+    final base = p.basenameWithoutExtension(name).toLowerCase();
+    return RegExp(
+      r'^(image|images|photo|picture|img|bild|foto|video|movie|fullsizerender|'
+      r'public\..*|image_picker.*|tmp.*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+      r'( ?\(\d+\)|[-_ ]\d{1,3})?$',
+    ).hasMatch(base);
   }
 
   ClipKind _kindFromMime(String? mime) {

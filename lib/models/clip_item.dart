@@ -16,6 +16,7 @@ class ClipItem {
     this.sizeBytes = 0,
     this.localFileName,
     this.deletedAt,
+    this.sha256,
   });
 
   final String id;
@@ -30,6 +31,11 @@ class ClipItem {
   final int sizeBytes;
   final String? localFileName;
   final DateTime? deletedAt;
+
+  /// SHA-256 of the file content (hex), set when the file is added (0.9.1+).
+  /// Receivers verify it, so a mixed-up or truncated transfer can never end
+  /// up shown as this entry. null for texts and for older entries.
+  final String? sha256;
 
   bool get isDeleted => deletedAt != null;
   bool get isText => kind == ClipKind.text;
@@ -60,6 +66,7 @@ class ClipItem {
       localFileName:
           clearLocalFileName ? null : (localFileName ?? this.localFileName),
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
+      sha256: sha256,
     );
   }
 
@@ -80,6 +87,7 @@ class ClipItem {
         'sizeBytes': sizeBytes,
         if (includeLocal && localFileName != null) 'localFileName': localFileName,
         if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
+        if (sha256 != null) 'sha256': sha256,
       };
 
   Map<String, dynamic> toNetworkJson() => {
@@ -111,6 +119,7 @@ class ClipItem {
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
       localFileName: json['localFileName'] as String?,
       deletedAt: deletedAt,
+      sha256: json['sha256'] as String?,
     );
   }
 }

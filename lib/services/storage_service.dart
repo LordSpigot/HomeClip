@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+
+import 'package:crypto/crypto.dart' as crypto;
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -166,6 +169,7 @@ class StorageService {
           sizeBytes: incoming.sizeBytes,
           localFileName: existing.localFileName,
           deletedAt: null,
+          sha256: incoming.sha256 ?? existing.sha256,
         );
       }
       changedIds.add(incoming.id);
@@ -194,11 +198,14 @@ class StorageService {
     final destination = File(p.join(_payloadDir!.path, localName));
     final temp = File('${destination.path}.part');
     final sink = temp.openWrite();
+    final digest = _DigestSink();
+    final hasher = crypto.sha256.startChunkedConversion(digest);
     var written = 0;
     Object? failure;
     try {
       await for (final chunk in chunks) {
         sink.add(chunk);
+        hasher.add(chunk);
         written += chunk.length;
       }
       await sink.flush();
@@ -206,6 +213,7 @@ class StorageService {
       failure = e;
     } finally {
       await sink.close();
+      hasher.close();
     }
 
     // Never keep a truncated transfer: an interrupted download must not be
@@ -216,6 +224,12 @@ class StorageService {
       failure = StateError(
         'Unvollständige Übertragung ($written von ${metadata.sizeBytes} Bytes).',
       );
+    }
+    // Content check: the bytes must be exactly the file that was added on
+    // the other device. Rejects any mix-up between two transfers.
+    final expected = metadata.sha256 ?? _items[metadata.id]?.sha256;
+    if (failure == null && expected != null && digest.value?.toString() != expected) {
+      failure = StateError('Prüfsumme stimmt nicht – Datei wird erneut übertragen.');
     }
     if (failure != null) {
       if (await temp.exists()) await temp.delete();
@@ -293,6 +307,14 @@ class StorageService {
     await _replaceFile(temp, _indexFile!);
   }
 
+  /// SHA-256 (hex) of a local file, streamed (no full copy in memory).
+  /// Runs in a background isolate, so hashing a large video never
+  /// stutters the UI.
+  static Future<String> hashFile(String path) => Isolate.run(() => _hash(path));
+
+  static Future<String> _hash(String path) async =>
+      (await crypto.sha256.bind(File(path).openRead()).first).toString();
+
   /// Atomic replace where the OS allows it. File.rename replaces an existing
   /// target on Android/iOS (POSIX) and Windows (MoveFileEx); the delete
   /// fallback only runs if a platform refuses to overwrite.
@@ -304,4 +326,14 @@ class StorageService {
       await source.rename(target.path);
     }
   }
+}
+
+class _DigestSink implements Sink<crypto.Digest> {
+  crypto.Digest? value;
+
+  @override
+  void add(crypto.Digest data) => value = data;
+
+  @override
+  void close() {}
 }
