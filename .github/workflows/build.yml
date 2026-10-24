@@ -16,6 +16,14 @@ on:
           - ios
           - windows-arm64
           - android-keystore
+      runner:
+        description: 'Wo bauen? server = eigener Linux-Runner (Label "homeclip", kostet keine GitHub-Minuten) für Preflight + Android. Windows/iOS laufen immer bei GitHub.'
+        required: true
+        default: server
+        type: choice
+        options:
+          - server
+          - github
 
 permissions:
   contents: read
@@ -33,8 +41,8 @@ jobs:
   preflight:
     name: Preflight (cheap)
     if: ${{ inputs.target != 'android-keystore' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
+    runs-on: ${{ inputs.runner == 'server' && fromJSON('["self-hosted","linux","homeclip"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -98,6 +106,7 @@ jobs:
           grep -q "CHANGE_WIFI_MULTICAST_STATE" .ci-android/android/app/src/main/AndroidManifest.xml
           grep -q 'enableOnBackInvokedCallback="true"' .ci-android/android/app/src/main/AndroidManifest.xml
           grep -q 'HOMECLIP_KEYSTORE' .ci-android/android/app/build.gradle.kts
+          grep -rq 'homeclip/battery' .ci-android/android/app/src/main/kotlin
 
       - name: Dry-run Windows patching
         shell: bash
@@ -143,13 +152,26 @@ jobs:
     name: Android APK
     needs: preflight
     if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'android') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    runs-on: ${{ inputs.runner == 'server' && fromJSON('["self-hosted","linux","homeclip"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
     env:
       APP_VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # GitHub's Ubuntu image ships Java 17 and the Android SDK; a fresh
+      # server does not. Installed once, then reused from the tool cache.
+      - name: Set up Java 17 (own server)
+        if: ${{ inputs.runner == 'server' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK (own server)
+        if: ${{ inputs.runner == 'server' }}
+        uses: android-actions/setup-android@v3
 
       - name: Set up pinned Flutter
         uses: subosito/flutter-action@v2
@@ -206,6 +228,8 @@ jobs:
       # from the cache, otherwise install it here with retries.
       - name: Restore Android NDK cache
         id: ndk-cache
+        # Own server keeps the NDK on disk; the cache is only for GitHub.
+        if: ${{ inputs.runner != 'server' }}
         uses: actions/cache@v4
         with:
           path: /usr/local/lib/android/sdk/ndk/${{ env.ANDROID_NDK_VERSION }}
@@ -218,8 +242,11 @@ jobs:
           # counts as failed when yes is cut off after sdkmanager exits, even
           # though the NDK was installed. Judge success by the installed files.
           set +e +o pipefail
-          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           ndk="$sdk/ndk/$ANDROID_NDK_VERSION"
+          # GitHub image: cmdline-tools/latest; setup-android: on PATH.
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$sdkmanager" ] || sdkmanager="$(command -v sdkmanager)"
           for attempt in 1 2 3 4; do
             if [ -f "$ndk/source.properties" ]; then
               echo "NDK $ANDROID_NDK_VERSION installed"
@@ -227,7 +254,7 @@ jobs:
             fi
             echo "Installing NDK $ANDROID_NDK_VERSION (attempt $attempt)"
             rm -rf "$ndk"
-            yes 2>/dev/null | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > "$RUNNER_TEMP/ndk.log" 2>&1
+            yes 2>/dev/null | "$sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" > "$RUNNER_TEMP/ndk.log" 2>&1
             if [ ! -f "$ndk/source.properties" ]; then
               tail -n 5 "$RUNNER_TEMP/ndk.log"
               sleep $((attempt * 20))
