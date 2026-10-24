@@ -224,6 +224,22 @@ jobs:
       - name: Patch Android networking, branding and signing
         run: python3 tool/patch_platforms.py generated
 
+      # Flutter's template lets Gradle use up to 8 GB heap. A small server
+      # (e.g. 2 GB RAM + swap) would kill such a build, so limit it there.
+      - name: Limit Gradle memory (own server)
+        if: ${{ inputs.runner == 'server' }}
+        shell: bash
+        run: |
+          props=generated/android/gradle.properties
+          sed -i '/^org.gradle.jvmargs=/d;/^org.gradle.workers.max=/d;/^kotlin.daemon.jvmargs=/d' "$props"
+          {
+            echo 'org.gradle.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=512m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8'
+            echo 'org.gradle.workers.max=2'
+            echo 'kotlin.daemon.jvmargs=-Xmx512m'
+          } >> "$props"
+          cat "$props"
+          free -h || true
+
       - name: Install release keystore (stable signature for updates)
         shell: bash
         env:
