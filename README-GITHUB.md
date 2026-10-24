@@ -5,9 +5,18 @@
   </picture>
 </p>
 
-# HomeClip v0.8.0 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.9.0 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.9.0 – Akkustand der Geräte
+
+- **Geräteübersicht** (Gerätezähler oben antippen): zu jedem Gerät Akkustand in %, Balken und Zustand (lädt / voll / Akkubetrieb / angesteckt, lädt nicht / Netzbetrieb bei PCs ohne Akku). Beim Laden zusätzlich **„voll in …“**.
+- **Abfrage:** beim Öffnen der Übersicht und alle 30 s, solange sie offen ist, plus Knopf **„Jetzt anpingen“**. Ältere Werte zeigen ihr Alter („vor 5 min“), wenn ein Gerät gerade nicht erreichbar ist.
+- **Restladezeit:** Android 9+ liefert sie exakt vom System. iPhone und Windows haben dafür keine Schnittstelle – dort wird sie aus dem Ladeverlauf **geschätzt** („ca. 40 min“; braucht ein paar Minuten Laden mit offener App; über 80 % wird mit halber Ladegeschwindigkeit gerechnet, weil Akkus dort langsamer laden).
+- **Warnung bei niedrigem Akku:** Fällt ein anderes Gerät im Akkubetrieb auf 15 % oder weniger, erscheint in HomeClip eine Meldung (einmal, erst wieder nach Laden bzw. über 20 %). Dafür schickt jedes Gerät seinen Akkustand bei jedem Sync mit (wenige Bytes).
+- Akkuwerte gehen nur an Geräte mit demselben Netzwerkschlüssel. Geräte mit älterer HomeClip-Version werden als solche angezeigt.
+- Neu: Plugin `battery_plus: 7.1.2`; Android-Restzeit über einen kleinen Kanal in `MainActivity` (spielt `tool/patch_platforms.py` ein).
 
 ## Neu in 0.8.0 – einheitliches Logo, Auto-Sichern, Webserver
 
@@ -125,7 +134,7 @@ Ohne Secrets baut der Workflow weiter wie bisher (mit Warnung).
 - Dateien: Speicher-Icon für **Speichern unter**, dazu Teilen, Löschen, und auf iPhone/Android für Medien **In Fotos sichern** im Drei-Punkte-Menü. Noch nicht lokal vorhandene Medien müssen zuerst geladen werden.
 - Ein einziges neues Plugin `file_saver: 0.7.0`: native Speichern-unter-Auswahl plus iOS/Android-Fotomediathek. Medien werden aus einem Dateipfad kopiert, nicht vollständig in Dart geladen.
 - iOS `NSPhotoLibraryAddUsageDescription` und `UIFileSharingEnabled` werden vom bestehenden Plist-Patcher ergänzt.
-- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.8.0.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
+- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.9.0.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
 
 ## GitHub verwenden
 
@@ -137,8 +146,8 @@ Ohne Secrets baut der Workflow weiter wie bisher (mit Warnung).
 ## Installieren
 
 - Android: APK installieren (Updates siehe „Android-Updates“ oben).
-- Windows: `HomeClip-Windows-v0.8.0-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
-- iOS: Ausgabe `HomeClip-iOS-v0.8.0-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
+- Windows: `HomeClip-Windows-v0.9.0-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
+- iOS: Ausgabe `HomeClip-iOS-v0.9.0-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
 - Beim ersten Speichern in Fotos fragt iOS die erforderliche Fotomediathek-Berechtigung an. **Speichern unter** öffnet den iOS-Dokumentenpicker.
 
 ## Technische Grenzen und Kosten

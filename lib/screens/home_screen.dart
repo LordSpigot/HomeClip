@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/battery_info.dart';
 import '../models/clip_item.dart';
 import '../services/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -39,10 +40,14 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _addFlowOpen = false;
 
   AppController get controller => widget.controller;
+  StreamSubscription<String>? _noticeSub;
 
   @override
   void initState() {
     super.initState();
+    _noticeSub = controller.notices.listen((message) {
+      if (mounted) ClipActions.notify(context, message);
+    });
     _search.addListener(() {
       final q = _search.text.trim().toLowerCase();
       if (q != _query) setState(() => _query = q);
@@ -51,6 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _noticeSub?.cancel();
     // Commit deletions whose undo snackbar is still visible.
     for (final item in _pendingDeletes.values) {
       controller.deleteItem(item);
@@ -721,77 +727,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _showPeers() async {
     await showModalBottomSheet<void>(
       context: context,
-      builder: (sheetContext) => ListenableBuilder(
-        listenable: controller,
-        builder: (sheetContext, _) {
-          final theme = Theme.of(sheetContext);
-          final palette = HomeClipPalette.of(sheetContext);
-          final peers = controller.peers;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-                    child: Text('Geräte im Heimnetz', style: theme.textTheme.titleLarge),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-                    child: Text(controller.networkStatus, style: theme.textTheme.bodySmall),
-                  ),
-                  ListTile(
-                    leading: Icon(Icons.smartphone_rounded, color: theme.colorScheme.primary),
-                    title: Text(controller.settings?.deviceName ?? 'Dieses Gerät'),
-                    subtitle: const Text('Dieses Gerät'),
-                  ),
-                  for (final peer in peers)
-                    ListTile(
-                      leading: Icon(Icons.devices_rounded, color: palette.online),
-                      title: Text(peer.name),
-                      subtitle: Text('${peer.host}:${peer.port}'),
-                      trailing: Icon(Icons.circle, size: 10, color: palette.online),
-                    ),
-                  if (peers.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                      child: Text(
-                        'Noch keine weiteren Geräte gefunden. Öffne HomeClip auf einem anderen '
-                        'Gerät im selben WLAN mit demselben Netzwerkschlüssel.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => NetworkDiagnosticsScreen(controller: controller),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.radar_rounded, size: 18),
-                          label: const Text('Diagnose'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: controller.syncing ? null : controller.syncNow,
-                          icon: const Icon(Icons.sync_rounded, size: 18),
-                          label: const Text('Synchronisieren'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+      isScrollControlled: true,
+      builder: (sheetContext) => _PeersSheet(
+        controller: controller,
+        onDiagnostics: () {
+          Navigator.pop(sheetContext);
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => NetworkDiagnosticsScreen(controller: controller),
             ),
           );
         },
@@ -1019,5 +962,249 @@ class _Hint extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// Device overview: every peer with its battery. Pings all devices when it
+/// opens and every 30 s while it stays open.
+class _PeersSheet extends StatefulWidget {
+  const _PeersSheet({required this.controller, required this.onDiagnostics});
+
+  final AppController controller;
+  final VoidCallback onDiagnostics;
+
+  @override
+  State<_PeersSheet> createState() => _PeersSheetState();
+}
+
+class _PeersSheetState extends State<_PeersSheet> {
+  static const _interval = Duration(seconds: 30);
+  Timer? _timer;
+  bool _pinging = false;
+
+  AppController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_ping());
+    _timer = Timer.periodic(_interval, (_) => unawaited(_ping()));
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _ping() async {
+    if (_pinging) return;
+    if (mounted) setState(() => _pinging = true);
+    try {
+      await controller.pingBatteries().timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // Offline peers keep their last report (shown with its age).
+    } finally {
+      if (mounted) setState(() => _pinging = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final palette = HomeClipPalette.of(context);
+        final peers = controller.peers;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                    child: Text('Geräte im Heimnetz', style: theme.textTheme.titleLarge),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                    child: Text(controller.networkStatus, style: theme.textTheme.bodySmall),
+                  ),
+                  _DeviceTile(
+                    icon: Icons.smartphone_rounded,
+                    iconColor: theme.colorScheme.primary,
+                    name: controller.settings?.deviceName ?? 'Dieses Gerät',
+                    detail: 'Dieses Gerät',
+                    battery: controller.ownBattery,
+                  ),
+                  for (final peer in peers)
+                    _DeviceTile(
+                      icon: Icons.devices_rounded,
+                      iconColor: palette.online,
+                      name: peer.name,
+                      detail: '${peer.host}:${peer.port}',
+                      battery: controller.batteryOf(peer.deviceId),
+                      unsupported: controller.batteryUnsupported(peer.deviceId),
+                      waiting: _pinging,
+                    ),
+                  if (peers.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: Text(
+                        'Noch keine weiteren Geräte gefunden. Öffne HomeClip auf einem anderen '
+                        'Gerät im selben WLAN mit demselben Netzwerkschlüssel.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: widget.onDiagnostics,
+                          icon: const Icon(Icons.radar_rounded, size: 18),
+                          label: const Text('Diagnose'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _pinging ? null : _ping,
+                          icon: _pinging
+                              ? const SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.battery_unknown_rounded, size: 18),
+                          label: const Text('Jetzt anpingen'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Akkustand wird beim Öffnen und alle 30 s abgefragt. „ca.“ = geschätzt '
+                    'aus dem Ladeverlauf (iPhone, Windows).',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _DeviceTile extends StatelessWidget {
+  const _DeviceTile({
+    required this.icon,
+    required this.iconColor,
+    required this.name,
+    required this.detail,
+    required this.battery,
+    this.unsupported = false,
+    this.waiting = false,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String name;
+  final String detail;
+  final BatteryInfo? battery;
+  final bool unsupported;
+  final bool waiting;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    final info = battery;
+    String line;
+    if (info != null) {
+      line = describeBattery(info);
+      final age = DateTime.now().toUtc().difference(info.measuredAt);
+      if (age > const Duration(minutes: 2)) {
+        line += ' · vor ${age.inMinutes < 60 ? '${age.inMinutes} min' : '${age.inHours} h'}';
+      }
+    } else if (unsupported) {
+      line = 'Akku: ältere HomeClip-Version auf diesem Gerät';
+    } else {
+      line = waiting ? 'Akku wird abgefragt …' : 'Akkustand unbekannt';
+    }
+    final level = info?.level;
+    final low = level != null && level <= AppController.lowBatteryPercent &&
+        info!.state == ChargeState.discharging;
+    final color = low
+        ? palette.danger
+        : (info?.isCharging ?? false) || info?.state == ChargeState.full
+            ? palette.online
+            : palette.muted;
+    return ListTile(
+      leading: Icon(icon, color: iconColor),
+      title: Text(name),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(detail),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              Icon(_batteryIcon(info), size: 16, color: color),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  line,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: low ? palette.danger : null,
+                    fontWeight: low ? FontWeight.w700 : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (level != null) ...[
+            const SizedBox(height: 4),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: level / 100,
+                minHeight: 4,
+                color: color == palette.muted ? theme.colorScheme.primary : color,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static IconData _batteryIcon(BatteryInfo? info) {
+    if (info == null) return Icons.battery_unknown_rounded;
+    switch (info.state) {
+      case ChargeState.noBattery:
+        return Icons.power_rounded;
+      case ChargeState.charging:
+        return Icons.battery_charging_full_rounded;
+      case ChargeState.full:
+        return Icons.battery_full_rounded;
+      default:
+        break;
+    }
+    final level = info.level;
+    if (level == null) return Icons.battery_unknown_rounded;
+    if (level <= AppController.lowBatteryPercent) return Icons.battery_alert_rounded;
+    if (level < 30) return Icons.battery_2_bar_rounded;
+    if (level < 50) return Icons.battery_3_bar_rounded;
+    if (level < 70) return Icons.battery_4_bar_rounded;
+    if (level < 90) return Icons.battery_5_bar_rounded;
+    return Icons.battery_full_rounded;
   }
 }

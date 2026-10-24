@@ -136,6 +136,51 @@ if manifest.exists():
                 warn('Android: build.gradle.kts layout differs, release signing not patched')
         gradle.write_text(gradle_text, encoding='utf-8')
 
+    # Battery: Android 9+ knows the remaining charge time itself
+    # (BatteryManager.computeChargeTimeRemaining). Expose it to Dart on the
+    # channel "homeclip/battery" (see lib/services/battery_service.dart).
+    activities = list((root / 'android/app/src/main/kotlin').rglob('MainActivity.kt'))
+    if not activities:
+        warn('Android: MainActivity.kt not found, exact charge time unavailable')
+    for activity in activities:
+        source = activity.read_text(encoding='utf-8')
+        if 'homeclip/battery' in source:
+            continue
+        match = re.match(r'\s*package\s+([\w.]+)', source)
+        if not match or 'class MainActivity : FlutterActivity()' not in source or '{' in source:
+            warn(f'Android: {activity.name} differs from the Flutter template, battery channel skipped')
+            continue
+        activity.write_text(f"""package {match.group(1)}
+
+import android.content.Context
+import android.os.BatteryManager
+import android.os.Build
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {{
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+        super.configureFlutterEngine(flutterEngine)
+        // HomeClip: exact remaining charge time (Android 9+), -1 if unknown.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "homeclip/battery")
+            .setMethodCallHandler {{ call, result ->
+                if (call.method == "chargeTimeRemaining") {{
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {{
+                        val manager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                        result.success(manager.computeChargeTimeRemaining())
+                    }} else {{
+                        result.success(-1L)
+                    }}
+                }} else {{
+                    result.notImplemented()
+                }}
+            }}
+    }}
+}}
+""", encoding='utf-8')
+        print(f'Android: battery channel added to {activity.name}')
+
     copied = overlay('android/app/src/main/res')
     print('Android: native DNS-SD permissions configured; targetSdk pinned to 36; predictive back; release signing hook')
     print(f'Android: branding applied ({copied} files: adaptive/themed icon, light/dark splash)')

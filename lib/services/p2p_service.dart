@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:nsd/nsd.dart';
 
+import '../models/battery_info.dart';
 import '../models/clip_item.dart';
 import '../models/hlc.dart';
 import '../models/peer.dart';
@@ -18,7 +19,21 @@ class P2PService {
     required this.storage,
     required this.clock,
     required this.onChanged,
+    this.batterySnapshot,
+    this.onPeerBattery,
   }) : codec = SecureCodec(settings.networkKey);
+
+  /// This device's current battery, sent along with hello/sync/status.
+  final BatteryInfo? Function()? batterySnapshot;
+
+  /// A peer reported its battery (for low-battery warnings).
+  final void Function(PeerEndpoint peer, BatteryInfo info)? onPeerBattery;
+
+  /// Last battery report per peer device id.
+  final Map<String, BatteryInfo> peerBattery = {};
+
+  /// Peers running a HomeClip version without battery support.
+  final Set<String> batteryUnsupported = {};
 
   static const protocolVersion = '4';
   static const serviceType = '_homeclip._tcp';
@@ -471,6 +486,7 @@ class P2PService {
           'device': settings.deviceId,
           'name': settings.deviceName,
           'port': fixedPort,
+          ..._batteryField(),
         },
         connectTimeout: connectTimeout,
         requestTimeout: requestTimeout,
@@ -497,6 +513,7 @@ class P2PService {
         host: host,
         port: remotePort,
       );
+      _noteBattery(remoteId, reply['battery']);
       _failedConnections.remove(remoteId);
       handshakeSucceeded++;
       if (remember && _isPrivateIPv4(host)) _manualTargets.add('$host:$port');
@@ -624,11 +641,13 @@ class P2PService {
         'device': settings.deviceId,
         'name': settings.deviceName,
         'port': fixedPort,
+        ..._batteryField(),
         'items': storage.allItems.map((item) => item.toNetworkJson()).toList(),
       },
       requestTimeout: const Duration(seconds: 10),
     );
     if (response['t'] != 'sync') return;
+    _noteBattery(peer.deviceId, response['battery']);
     final entries = response['items'] as List<dynamic>? ?? const [];
     final result = await _mergeRemoteEntries(entries);
     // Not awaited: a large auto-download used to run inside the 12 s sync
@@ -895,8 +914,53 @@ class P2PService {
       port: remotePort,
     );
     _failedConnections.remove(remoteId);
+    _noteBattery(remoteId, request['battery']);
     _updateStatus();
     onChanged();
+  }
+
+  Map<String, dynamic> _batteryField() {
+    final info = batterySnapshot?.call();
+    return info == null ? const {} : {'battery': info.toJson()};
+  }
+
+  void _noteBattery(String deviceId, Object? raw) {
+    final info = BatteryInfo.tryParse(raw);
+    if (info == null) return;
+    peerBattery[deviceId] = info;
+    batteryUnsupported.remove(deviceId);
+    final peer = _peers[deviceId];
+    if (peer != null) onPeerBattery?.call(peer, info);
+    onChanged();
+  }
+
+  /// Asks every connected device for its current battery ("anpingen").
+  Future<void> pingBatteries() async {
+    await Future.wait(peers.map((peer) async {
+      try {
+        final reply = await _requestSingle(
+          peer,
+          {
+            't': 'status',
+            'device': settings.deviceId,
+            'name': settings.deviceName,
+            'port': fixedPort,
+            ..._batteryField(),
+          },
+          connectTimeout: const Duration(seconds: 3),
+          requestTimeout: const Duration(seconds: 4),
+        );
+        if (reply['t'] == 'status') {
+          _noteBattery(peer.deviceId, reply['battery']);
+        } else if (reply['t'] == 'error') {
+          // Older HomeClip answers 'Unknown request'.
+          batteryUnsupported.add(peer.deviceId);
+          onChanged();
+        }
+      } catch (_) {
+        // Offline right now; the last report stays visible with its age.
+      }
+    }));
   }
 
   Future<void> _handleSocket(Socket socket) async {
@@ -924,8 +988,13 @@ class P2PService {
             'device': settings.deviceId,
             'name': settings.deviceName,
             'port': fixedPort,
+            ..._batteryField(),
           });
           unawaited(syncNow());
+          break;
+        case 'status':
+          _registerInboundPeer(socket, request);
+          await writer.send({'t': 'status', ..._batteryField()});
           break;
         case 'sync':
           _registerInboundPeer(socket, request);
@@ -933,6 +1002,7 @@ class P2PService {
           final result = await _mergeRemoteEntries(entries);
           await writer.send({
             't': 'sync',
+            ..._batteryField(),
             'items': storage.allItems
                 .map((item) => item.toNetworkJson())
                 .toList(),

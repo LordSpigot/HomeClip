@@ -1,6 +1,6 @@
 ﻿; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
 #ifndef AppVersion
-#define AppVersion "0.8.0"
+#define AppVersion "0.9.0"
 #endif
 ; Target architecture, passed by CI via /DAppArch=x64 or /DAppArch=arm64.
 ; arm64 = native build for Windows on Arm (e.g. Surface Laptop 7th Edition

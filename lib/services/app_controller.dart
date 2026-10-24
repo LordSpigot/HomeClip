@@ -8,9 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/battery_info.dart';
 import '../models/clip_item.dart';
 import '../models/hlc.dart';
 import '../models/peer.dart';
+import 'battery_service.dart';
 import 'device_identity_service.dart';
 import 'export_service.dart';
 import 'p2p_service.dart';
@@ -56,6 +58,44 @@ class AppController extends ChangeNotifier {
     if (!webRunning) return const [];
     final addresses = p2p?.localAddresses ?? const <String>[];
     return [for (final ip in addresses) 'http://$ip:${_web!.port}'];
+  }
+
+  // ---- Battery of this device and of the peers.
+  final BatteryService battery = BatteryService();
+  static const lowBatteryPercent = 15;
+  final Set<String> _lowBatteryWarned = {};
+  final StreamController<String> _notices = StreamController.broadcast();
+
+  /// Short messages for the UI (e.g. low-battery warnings of other devices).
+  Stream<String> get notices => _notices.stream;
+
+  BatteryInfo? get ownBattery => battery.latest;
+  BatteryInfo? batteryOf(String deviceId) => p2p?.peerBattery[deviceId];
+  bool batteryUnsupported(String deviceId) =>
+      p2p?.batteryUnsupported.contains(deviceId) ?? false;
+
+  Future<void> pingBatteries() async {
+    await Future.wait([
+      battery.refresh(),
+      p2p?.pingBatteries() ?? Future<void>.value(),
+    ]);
+    notifyListeners();
+  }
+
+  void _onPeerBattery(PeerEndpoint peer, BatteryInfo info) {
+    final level = info.level;
+    final discharging = info.state == ChargeState.discharging;
+    // Re-arm the warning once the device charges or is back at 20 %+
+    // (hysteresis, so 15 % ↔ 16 % does not warn again and again).
+    if (level == null || !discharging || level >= 20) {
+      _lowBatteryWarned.remove(peer.deviceId);
+      return;
+    }
+    final fresh = DateTime.now().toUtc().difference(info.measuredAt) <
+        const Duration(minutes: 10);
+    if (fresh && level <= lowBatteryPercent && _lowBatteryWarned.add(peer.deviceId)) {
+      _notices.add('Akku von ${peer.name} ist niedrig: nur noch $level %');
+    }
   }
 
   // ---- Automatic photo saving.
@@ -185,7 +225,11 @@ class AppController extends ChangeNotifier {
       storage: storage,
       clock: clock!,
       onChanged: _notifySoon,
+      batterySnapshot: () => battery.latest,
+      onPeerBattery: _onPeerBattery,
     );
+    battery.onChanged = (_) => _notifySoon();
+    battery.start();
     p2p = service;
     try {
       service.seedManualTargets(await settingsService.loadManualEndpoints());
@@ -365,6 +409,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> resumeNetworking() async {
+    if (p2p != null) battery.start();
     await p2p?.refreshAfterResume();
     // iOS/Android close listening sockets of suspended apps: bring the web
     // server back if the user had it on.
@@ -376,6 +421,7 @@ class AppController extends ChangeNotifier {
   void pauseNetworking() {
     if (Platform.isAndroid || Platform.isIOS) {
       p2p?.pauseForBackground();
+      battery.pause();
       // A suspended phone cannot answer anyway; restarted on resume.
       unawaited(_web?.stop());
     }
@@ -492,6 +538,8 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(battery.dispose());
+    unawaited(_notices.close());
     unawaited(_web?.stop());
     unawaited(p2p?.stop());
     super.dispose();

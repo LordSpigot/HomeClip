@@ -1,2 +1,2 @@
 /// Keep in sync with `version:` in pubspec.yaml.
-const appVersion = '0.8.0';
+const appVersion = '0.9.0';
