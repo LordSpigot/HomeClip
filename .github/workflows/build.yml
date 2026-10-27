@@ -124,6 +124,8 @@ jobs:
           grep -q 'enableOnBackInvokedCallback="true"' .ci-android/android/app/src/main/AndroidManifest.xml
           grep -q 'HOMECLIP_KEYSTORE' .ci-android/android/app/build.gradle.kts
           grep -rq 'homeclip/battery' .ci-android/android/app/src/main/kotlin
+          grep -rq 'homeclip/keepalive' .ci-android/android/app/src/main/kotlin
+          grep -q 'HomeClipKeepAliveService' .ci-android/android/app/src/main/AndroidManifest.xml
 
       - name: Dry-run Windows patching
         shell: bash
@@ -167,8 +169,11 @@ jobs:
 
   android:
     name: Android APK
-    needs: preflight
-    if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'android') }}
+    # Order for "all": Windows -> iOS -> Android. Android runs last and also
+    # when iOS failed (it does not depend on it and costs no GitHub minutes
+    # on the own server).
+    needs: [preflight, ios]
+    if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'android' || (inputs.target == 'all' && needs.ios.result != 'cancelled')) }}
     runs-on: ${{ inputs.runner == 'server' && fromJSON('["self-hosted","linux","homeclip"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     env:
@@ -328,8 +333,8 @@ jobs:
 
   windows:
     name: Windows 11
-    needs: [preflight, android]
-    if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'windows' || (inputs.target == 'all' && needs.android.result == 'success')) }}
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'windows') }}
     runs-on: windows-latest
     timeout-minutes: 25
     env:
@@ -436,8 +441,9 @@ jobs:
   # smoother and uses less battery.
   windows-arm64:
     name: Windows 11 on Arm (arm64)
-    needs: [preflight, android]
-    if: ${{ always() && needs.preflight.result == 'success' && (inputs.target == 'windows-arm64' || (inputs.target == 'all' && needs.android.result == 'success')) }}
+    # Runs at the same time as the x64 Windows build.
+    needs: preflight
+    if: ${{ needs.preflight.result == 'success' && (inputs.target == 'all' || inputs.target == 'windows-arm64') }}
     runs-on: windows-11-arm
     timeout-minutes: 40
     env:
