@@ -53,42 +53,53 @@ class ExportService {
     return output != null;
   }
 
-  /// Whether photos can be saved automatically on this platform.
+  /// Whether this platform saves received files automatically at all.
   static bool get supportsAutoSave =>
       Platform.isIOS || Platform.isAndroid || Platform.isWindows;
 
-  /// Where automatic saving puts photos, for the settings screen.
+  /// What is saved automatically here: every file on Windows, photos on
+  /// the phones (other files stay inside HomeClip there).
+  static bool canAutoSave(ClipItem item) {
+    if (item.isText) return false;
+    if (Platform.isWindows) return true;
+    if (Platform.isIOS || Platform.isAndroid) return item.kind == ClipKind.image;
+    return false;
+  }
+
+  /// Settings text: where automatic saving puts files.
   static String get autoSaveTargetLabel {
-    if (Platform.isIOS) return 'Fotos-App';
-    if (Platform.isAndroid) return 'Galerie, Album „HomeClip“';
-    if (Platform.isWindows) return 'Bilder\\HomeClip';
+    if (Platform.isIOS) return 'Fotos in der Fotos-App';
+    if (Platform.isAndroid) return 'Fotos in der Galerie, Album „HomeClip“';
+    if (Platform.isWindows) return 'Fotos und Dateien in Downloads\\HomeClip';
     return '–';
   }
 
-  /// Saves a received photo: Photos (iOS), Gallery album "HomeClip"
-  /// (Android) or Pictures\HomeClip (Windows).
-  Future<void> autoSavePhoto(ClipItem item) async {
+  /// Saves a received file: Downloads\HomeClip (Windows), Photos (iOS) or
+  /// the Gallery album "HomeClip" (Android).
+  Future<void> autoSave(ClipItem item) async {
     if (Platform.isWindows) {
-      await saveToPicturesFolder(item);
+      await saveToDownloadsFolder(item);
     } else {
       await saveToPhotos(item, album: 'HomeClip');
     }
   }
 
-  /// FOLDERID_Pictures. Written out because the analyzer only sees the
+  /// FOLDERID_Downloads. Written out because the analyzer only sees the
   /// non-Windows stub of `WindowsKnownFolder`, which has no getters.
-  static const _folderIdPictures = '{33E28130-4E1E-4676-835A-98395C3BC3BB}';
+  static const _folderIdDownloads = '{374DE290-123F-4565-9164-39C4925E467B}';
 
-  /// Windows: copies the file into the user's Pictures\HomeClip folder
-  /// (follows a OneDrive/redirected Pictures folder). Never overwrites.
-  Future<String> saveToPicturesFolder(ClipItem item) async {
+  /// Windows: copies the file into the user's Downloads\HomeClip folder
+  /// (follows a redirected Downloads folder). Never overwrites.
+  Future<String> saveToDownloadsFolder(ClipItem item) async {
     final source = _localPath(item);
-    String? pictures;
+    String? downloads;
     try {
-      pictures = await PathProviderWindows().getPath(_folderIdPictures);
+      downloads = await PathProviderWindows().getPath(_folderIdDownloads);
     } catch (_) {}
-    pictures ??= path.join(Platform.environment['USERPROFILE'] ?? '.', 'Pictures');
-    final folder = Directory(path.join(pictures, 'HomeClip'));
+    if (downloads == null || downloads.isEmpty) {
+      downloads = path.join(Platform.environment['USERPROFILE'] ?? '.', 'Downloads');
+    }
+    final folder = Directory(path.join(downloads, 'HomeClip'));
     await folder.create(recursive: true);
     final name = _displayName(item);
     final base = path.basenameWithoutExtension(name);

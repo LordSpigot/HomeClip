@@ -150,9 +150,13 @@ if manifest.exists():
         if not match or 'class MainActivity : FlutterActivity()' not in source or '{' in source:
             warn(f'Android: {activity.name} differs from the Flutter template, battery channel skipped')
             continue
-        activity.write_text(f"""package {match.group(1)}
+        package = match.group(1)
+        activity.write_text(f"""package {package}
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
@@ -162,8 +166,9 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {{
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
         // HomeClip: exact remaining charge time (Android 9+), -1 if unknown.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "homeclip/battery")
+        MethodChannel(messenger, "homeclip/battery")
             .setMethodCallHandler {{ call, result ->
                 if (call.method == "chargeTimeRemaining") {{
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {{
@@ -176,10 +181,160 @@ class MainActivity : FlutterActivity() {{
                     result.notImplemented()
                 }}
             }}
+        // HomeClip: keep serving new files while in the background.
+        MethodChannel(messenger, "homeclip/keepalive")
+            .setMethodCallHandler {{ call, result ->
+                try {{
+                    when (call.method) {{
+                        "start", "update" -> {{
+                            val count = call.argument<Int>("count") ?: 1
+                            if (call.method == "start") askForNotifications()
+                            val intent = Intent(this, HomeClipKeepAliveService::class.java)
+                                .putExtra(HomeClipKeepAliveService.EXTRA_COUNT, count)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                startForegroundService(intent)
+                            }} else {{
+                                startService(intent)
+                            }}
+                            result.success(null)
+                        }}
+                        "stop" -> {{
+                            stopService(Intent(this, HomeClipKeepAliveService::class.java))
+                            result.success(null)
+                        }}
+                        else -> result.notImplemented()
+                    }}
+                }} catch (e: Exception) {{
+                    result.error("keepalive", e.message, null)
+                }}
+            }}
+    }}
+
+    private fun askForNotifications() {{
+        // Android 13+: without this permission the service still runs, only
+        // its notification is hidden. Asked once, while HomeClip is visible.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {{
+            val prefs = getSharedPreferences("homeclip_native", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("asked_notifications", false)) {{
+                prefs.edit().putBoolean("asked_notifications", true).apply()
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4711)
+            }}
+        }}
     }}
 }}
 """, encoding='utf-8')
-        print(f'Android: battery channel added to {activity.name}')
+        (activity.parent / 'HomeClipKeepAliveService.kt').write_text(f"""package {package}
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+
+/**
+ * HomeClip: foreground service that keeps the app process alive while files
+ * the user just added are still waiting for another device. Dart stops it
+ * as soon as they arrived; it also ends itself after 30 minutes or when the
+ * app is swiped away from the recent apps.
+ */
+class HomeClipKeepAliveService : Service() {{
+    companion object {{
+        const val EXTRA_COUNT = "count"
+        private const val CHANNEL_ID = "homeclip_sharing"
+        private const val NOTIFICATION_ID = 45873
+        private const val LIMIT_MS = 30L * 60L * 1000L
+    }}
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val stopper = Runnable {{ stopSelf() }}
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {{
+        val count = intent?.getIntExtra(EXTRA_COUNT, 1) ?: 1
+        val notification = buildNotification(count)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        }} else {{
+            startForeground(NOTIFICATION_ID, notification)
+        }}
+        handler.removeCallbacks(stopper)
+        handler.postDelayed(stopper, LIMIT_MS)
+        return START_NOT_STICKY
+    }}
+
+    override fun onTaskRemoved(rootIntent: Intent?) {{
+        // App swiped away: Flutter is gone, nothing left to serve.
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }}
+
+    override fun onDestroy() {{
+        handler.removeCallbacks(stopper)
+        super.onDestroy()
+    }}
+
+    private fun buildNotification(count: Int): Notification {{
+        val text = if (count == 1) "1 Datei wird für deine Geräte bereitgestellt"
+            else "$count Dateien werden für deine Geräte bereitgestellt"
+        val open = PendingIntent.getActivity(
+            this, 0,
+            packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+            val manager = getSystemService(NotificationManager::class.java)
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {{
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, "Dateien bereitstellen", NotificationManager.IMPORTANCE_LOW)
+                )
+            }}
+            Notification.Builder(this, CHANNEL_ID)
+        }} else {{
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }}
+        return builder
+            .setContentTitle("HomeClip")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+    }}
+}}
+""", encoding='utf-8')
+        manifest_text = manifest.read_text(encoding='utf-8')
+        extra_permissions = [
+            'android.permission.FOREGROUND_SERVICE',
+            'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+            'android.permission.POST_NOTIFICATIONS',
+        ]
+        missing = [x for x in extra_permissions if f'android:name="{x}"' not in manifest_text]
+        if missing:
+            end = manifest_text.find('>', manifest_text.find('<manifest'))
+            manifest_text = (manifest_text[:end + 1]
+                             + ''.join(f'\n    <uses-permission android:name="{x}" />' for x in missing)
+                             + manifest_text[end + 1:])
+        if 'HomeClipKeepAliveService' not in manifest_text:
+            manifest_text = manifest_text.replace(
+                '    </application>',
+                '        <service\n'
+                '            android:name=".HomeClipKeepAliveService"\n'
+                '            android:exported="false"\n'
+                '            android:foregroundServiceType="dataSync" />\n'
+                '    </application>',
+                1,
+            )
+        manifest.write_text(manifest_text, encoding='utf-8')
+        print(f'Android: battery + keep-alive channels, KeepAlive service added ({activity.name})')
 
     copied = overlay('android/app/src/main/res')
     print('Android: native DNS-SD permissions configured; targetSdk pinned to 36; predictive back; release signing hook')

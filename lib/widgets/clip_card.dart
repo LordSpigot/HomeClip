@@ -64,10 +64,12 @@ class _ClipCardState extends State<ClipCard> {
         ? _previewOf(item.text ?? '')
         : (item.fileName ?? 'Unbenannte Datei');
     final origin = widget.controller.originLabel(item);
+    final saved = widget.controller.savedLabel(item);
     final meta = <String>[
       if (!item.isText) formatBytes(item.sizeBytes),
       formatWhen(item.createdAt.toLocal()),
       ?origin,
+      ?saved,
     ].join('  ·  ');
 
     return GestureDetector(

@@ -16,6 +16,7 @@ import '../models/peer.dart';
 import 'battery_service.dart';
 import 'device_identity_service.dart';
 import 'export_service.dart';
+import 'keep_alive_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
@@ -97,6 +98,59 @@ class AppController extends ChangeNotifier {
     if (fresh && level <= lowBatteryPercent && _lowBatteryWarned.add(peer.deviceId)) {
       _notices.add('Akku von ${peer.name} ist niedrig: nur noch $level %');
     }
+  }
+
+  // ---- Android: keep serving new files while in the background.
+  final KeepAliveService keepAlive = KeepAliveService();
+  static const keepAliveLimit = Duration(minutes: 30);
+  Timer? _keepAliveTimer;
+  DateTime? _keepAliveSince;
+  bool _inBackground = false;
+
+  /// Own files added recently that no other device has yet.
+  List<ClipItem> get pendingDeliveries {
+    final own = settings?.deviceId;
+    final network = p2p;
+    if (own == null) return const [];
+    final cutoff = DateTime.now().toUtc().subtract(keepAliveLimit);
+    return [
+      for (final item in storage.visibleItems)
+        if (!item.isText &&
+            item.originDeviceId == own &&
+            item.hasLocalPayload &&
+            item.savedBy == null &&
+            item.createdAt.isAfter(cutoff) &&
+            !(network?.deliveredIds.contains(item.id) ?? false))
+          item,
+    ];
+  }
+
+  void _onLocalFileAdded() {
+    if (!keepAlive.supported) return;
+    // Started while HomeClip is in the foreground: Android does not allow
+    // starting a foreground service once the app is in the background.
+    _keepAliveSince ??= DateTime.now();
+    unawaited(_updateKeepAlive());
+    _keepAliveTimer ??= Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => unawaited(_updateKeepAlive()),
+    );
+  }
+
+  Future<void> _updateKeepAlive() async {
+    final pending = pendingDeliveries.length;
+    final since = _keepAliveSince;
+    final expired = since != null && DateTime.now().difference(since) > keepAliveLimit;
+    if (pending == 0 || expired) {
+      _keepAliveTimer?.cancel();
+      _keepAliveTimer = null;
+      _keepAliveSince = null;
+      await keepAlive.stop();
+      // Delivered while in the background: now pause like usual.
+      if (_inBackground) _pauseMobile();
+      return;
+    }
+    await keepAlive.show(pending);
   }
 
   // ---- Automatic photo saving.
@@ -315,8 +369,10 @@ class AppController extends ChangeNotifier {
     return true;
   }
 
-  Future<void> pickAndAdd(ClipKind requestedKind) async {
-    if (settings == null) return;
+  /// Lets the user pick one or more photos/videos/files and adds each as its
+  /// own entry. Returns a short summary for the UI (null = cancelled).
+  Future<String?> pickAndAdd(ClipKind requestedKind) async {
+    if (settings == null) return null;
     final type = switch (requestedKind) {
       ClipKind.image => FileType.image,
       ClipKind.video => FileType.video,
@@ -330,7 +386,7 @@ class AppController extends ChangeNotifier {
     try {
       await FilePicker.clearTemporaryFiles();
     } catch (_) {}
-    final picked = await FilePicker.pickFile(
+    final picked = await FilePicker.pickFiles(
       type: type,
       // iPhone photos are HEIC by default. Windows (and older Android) can't
       // display HEIC, so such photos arrived as an unusable file. For photos
@@ -341,18 +397,42 @@ class AppController extends ChangeNotifier {
             )
           : const DarwinOptions(),
     );
-    if (picked == null) return;
-    if (picked.path == null) {
-      throw StateError(
-        'Die ausgewählte Datei hat auf diesem Gerät keinen lesbaren Pfad.',
-      );
-    }
+    if (picked.isEmpty) return null;
 
-    await addFileFromPath(
-      picked.path!,
-      fileName: picked.name,
-      kind: requestedKind == ClipKind.file ? null : requestedKind,
-    );
+    var added = 0;
+    final skipped = <String>[];
+    for (final file in picked) {
+      final path = file.path;
+      if (path == null) {
+        skipped.add('${file.name}: kein lesbarer Pfad');
+        continue;
+      }
+      try {
+        await addFileFromPath(
+          path,
+          fileName: file.name,
+          kind: requestedKind == ClipKind.file ? null : requestedKind,
+          push: false,
+        );
+        added++;
+      } catch (e) {
+        skipped.add('$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), ''));
+      }
+    }
+    // One sync for the whole selection instead of one per file.
+    if (added > 0) unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+
+    final noun = switch (requestedKind) {
+      ClipKind.image => added == 1 ? 'Foto' : 'Fotos',
+      ClipKind.video => added == 1 ? 'Video' : 'Videos',
+      _ => added == 1 ? 'Datei' : 'Dateien',
+    };
+    final parts = <String>[
+      if (added > 0) '$added $noun hinzugefügt',
+      if (skipped.length == 1) skipped.first,
+      if (skipped.length > 1) '${skipped.length} übersprungen (${skipped.first} …)',
+    ];
+    return parts.join(' · ');
   }
 
   /// Adds a file from [sourcePath] (copied into HomeClip's storage). Used by
@@ -363,6 +443,7 @@ class AppController extends ChangeNotifier {
     required String fileName,
     String? mimeType,
     ClipKind? kind,
+    bool push = true,
   }) async {
     if (settings == null) throw StateError('HomeClip ist noch nicht eingerichtet.');
     final length = await File(sourcePath).length();
@@ -404,7 +485,8 @@ class AppController extends ChangeNotifier {
     );
     await storage.importFile(metadata, sourcePath);
     _contentChanged();
-    unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+    _onLocalFileAdded();
+    if (push) unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
   /// Keeps the original name unless it is already used in the list. Phones
@@ -481,6 +563,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> resumeNetworking() async {
+    _inBackground = false;
     if (p2p != null) battery.start();
     await p2p?.refreshAfterResume();
     // iOS/Android close listening sockets of suspended apps: bring the web
@@ -491,16 +574,26 @@ class AppController extends ChangeNotifier {
   /// Called when the app leaves the foreground. Only mobile platforms pause
   /// periodic work; a minimized Windows window keeps syncing (and serving).
   void pauseNetworking() {
-    if (Platform.isAndroid || Platform.isIOS) {
-      p2p?.pauseForBackground();
-      battery.pause();
-      // A suspended phone cannot answer anyway; restarted on resume.
-      unawaited(_web?.stop());
-    }
+    if (!(Platform.isAndroid || Platform.isIOS)) return;
+    _inBackground = true;
+    // Android with files still waiting for another device: keep syncing and
+    // serving (the foreground service keeps the process alive) until they
+    // arrived, at most 30 minutes.
+    if (keepAlive.running && pendingDeliveries.isNotEmpty) return;
+    _pauseMobile();
+  }
+
+  void _pauseMobile() {
+    p2p?.pauseForBackground();
+    battery.pause();
+    // A suspended phone cannot answer anyway; restarted on resume.
+    unawaited(_web?.stop());
   }
 
   /// The app is being closed: the web server must not outlive it.
   Future<void> shutdown() async {
+    _keepAliveTimer?.cancel();
+    await keepAlive.stop();
     _webWanted = false;
     await _web?.stop();
     _web = null;
@@ -550,12 +643,14 @@ class AppController extends ChangeNotifier {
 
   // ------------------------------------------------- automatic photo save --
 
+  /// "Only the first receiving device saves": a received file is saved
+  /// (Windows: Downloads\HomeClip, phones: photos to the gallery) unless
+  /// another device already did. The claim is synced as [ClipItem.savedBy].
   void _onPayloadWritten(ClipItem item) {
     final current = settings;
     if (current == null || !current.autoSavePhotos) return;
-    if (!ExportService.supportsAutoSave) return;
-    if (item.kind != ClipKind.image) return;
-    // Own photos already are in this device's gallery.
+    if (!ExportService.canAutoSave(item)) return;
+    // The sender has the file already; it never counts as a receiver.
     if (item.originDeviceId == current.deviceId) return;
     final since = current.autoSaveSince;
     if (since != null && item.createdAt.isBefore(since)) return;
@@ -563,18 +658,36 @@ class AppController extends ChangeNotifier {
     // One after another: avoids parallel permission dialogs on iOS.
     _autoSaveChain = _autoSaveChain.then((_) async {
       if (storage.isExported(item.id)) return;
+      // Pick up a claim that arrived meanwhile.
+      await p2p?.syncNow().timeout(const Duration(seconds: 8), onTimeout: () {});
       final latest = storage.byId(item.id);
       if (latest == null || latest.isDeleted || !latest.hasLocalPayload) return;
+      if (latest.savedBy != null) return; // another device was first
       try {
-        await ExportService(storage).autoSavePhoto(latest);
+        await ExportService(storage).autoSave(latest);
         await storage.markExported(item.id);
-        lastAutoSave = latest.fileName ?? 'Foto';
+        await storage.upsertLocal(latest.copyWith(
+          savedBy: current.deviceId,
+          savedByName: current.deviceName,
+          revisionHlc: clock!.tick().encode(),
+        ));
+        lastAutoSave = latest.fileName ?? 'Datei';
         autoSaveError = null;
+        _contentChanged();
+        unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
       } catch (e) {
         autoSaveError = '$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), '');
+        _notifySoon();
       }
-      _notifySoon();
     });
+  }
+
+  /// Where a file was saved automatically, for the list ("gespeichert auf …").
+  String? savedLabel(ClipItem item) {
+    final by = item.savedBy;
+    if (by == null) return null;
+    if (by == settings?.deviceId) return 'gespeichert hier';
+    return 'gespeichert auf ${item.savedByName ?? 'anderem Gerät'}';
   }
 
   Future<void> setAutoSavePhotos(bool value) async {
@@ -610,6 +723,8 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _keepAliveTimer?.cancel();
+    unawaited(keepAlive.stop());
     unawaited(battery.dispose());
     unawaited(_notices.close());
     unawaited(_web?.stop());

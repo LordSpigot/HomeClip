@@ -35,6 +35,11 @@ class P2PService {
   /// Peers running a HomeClip version without battery support.
   final Set<String> batteryUnsupported = {};
 
+  /// Item ids that at least one other device reported as stored there
+  /// (from sync answers or a confirmed push). Used to end the Android
+  /// "keep serving" mode once every new file has arrived somewhere.
+  final Set<String> deliveredIds = {};
+
   static const protocolVersion = '4';
   static const serviceType = '_homeclip._tcp';
   static const fixedPort = 45873;
@@ -677,6 +682,9 @@ class P2PService {
 
     final changed = await storage.mergeRemoteBatch(remoteItems);
     if (changed.isNotEmpty) onChanged();
+    hasPayload.forEach((id, has) {
+      if (has) deliveredIds.add(id);
+    });
 
     final downloads = <String>[];
     for (final remote in remoteItems) {
@@ -1185,7 +1193,11 @@ class P2PService {
       if (frames.current['t'] != 'accept') return;
       await _sendFileChunks(writer, path);
       await writer.send({'t': 'done'});
-      await frames.moveNext().timeout(const Duration(seconds: 30));
+      if (await frames.moveNext().timeout(const Duration(seconds: 30)) &&
+          frames.current['t'] == 'ok') {
+        deliveredIds.add(id);
+        onChanged();
+      }
     } finally {
       await frames.cancel();
       socket.destroy();

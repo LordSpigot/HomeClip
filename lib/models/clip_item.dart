@@ -17,6 +17,8 @@ class ClipItem {
     this.localFileName,
     this.deletedAt,
     this.sha256,
+    this.savedBy,
+    this.savedByName,
   });
 
   final String id;
@@ -37,6 +39,12 @@ class ClipItem {
   /// up shown as this entry. null for texts and for older entries.
   final String? sha256;
 
+  /// Device that automatically saved this file to its Downloads/Gallery
+  /// first (0.10+). Synced, so every other device skips the automatic save
+  /// ("only the first receiving device saves").
+  final String? savedBy;
+  final String? savedByName;
+
   bool get isDeleted => deletedAt != null;
   bool get isText => kind == ClipKind.text;
   bool get hasLocalPayload => isText || localFileName != null;
@@ -51,6 +59,8 @@ class ClipItem {
     DateTime? deletedAt,
     bool clearDeletedAt = false,
     String? revisionHlc,
+    String? savedBy,
+    String? savedByName,
   }) {
     return ClipItem(
       id: id,
@@ -67,6 +77,8 @@ class ClipItem {
           clearLocalFileName ? null : (localFileName ?? this.localFileName),
       deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
       sha256: sha256,
+      savedBy: savedBy ?? this.savedBy,
+      savedByName: savedByName ?? this.savedByName,
     );
   }
 
@@ -88,6 +100,8 @@ class ClipItem {
         if (includeLocal && localFileName != null) 'localFileName': localFileName,
         if (deletedAt != null) 'deletedAt': deletedAt!.toUtc().toIso8601String(),
         if (sha256 != null) 'sha256': sha256,
+        if (savedBy != null) 'savedBy': savedBy,
+        if (savedByName != null) 'savedByName': savedByName,
       };
 
   Map<String, dynamic> toNetworkJson() => {
@@ -120,6 +134,8 @@ class ClipItem {
       localFileName: json['localFileName'] as String?,
       deletedAt: deletedAt,
       sha256: json['sha256'] as String?,
+      savedBy: json['savedBy'] as String?,
+      savedByName: json['savedByName'] as String?,
     );
   }
 }

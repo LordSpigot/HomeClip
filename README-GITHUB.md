@@ -5,9 +5,19 @@
   </picture>
 </p>
 
-# HomeClip v0.9.1 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.10.0 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.10.0 – Speichern beim ersten Empfänger, Mehrfachauswahl
+
+- **Nur das erste Empfänger-Gerät speichert:** Öffnest du HomeClip auf einem Gerät, lädt es neue Dateien (bis zur eingestellten Größengrenze) und speichert sie automatisch – aber nur, wenn noch kein anderes Gerät das getan hat. Das wird an alle Geräte weitergegeben („gespeichert auf Windows-PC“ in der Liste); die anderen speichern dann nicht mehr. Der Absender zählt nie als Empfänger.
+  - **Windows:** Fotos *und* Dateien nach **Downloads\HomeClip** (vorher Bilder\HomeClip, nur Fotos).
+  - **iPhone/Android:** Fotos in Fotos-App bzw. Galerie-Album „HomeClip“; andere Dateien bleiben in HomeClip.
+  - Schalter: Einstellungen → Automatischer Dateisync → „Empfangenes automatisch speichern“.
+- **Mehrere Fotos/Videos/Dateien auf einmal** auswählen; jede wird ein eigener Eintrag, danach eine Sammelmeldung („5 Fotos hinzugefügt · 1 übersprungen“).
+- **Android sendet im Hintergrund weiter:** Nach dem Hinzufügen hält ein Dienst mit Benachrichtigung („3 Dateien werden für deine Geräte bereitgestellt“) HomeClip aktiv, bis ein anderes Gerät die Dateien hat – höchstens 30 Minuten, oder bis du HomeClip aus den letzten Apps wischst. Beim ersten Mal fragt Android 13+ nach der Erlaubnis für Benachrichtigungen (ohne sie läuft der Dienst trotzdem, nur unsichtbar). Auf dem iPhone ist so etwas von Apple nicht erlaubt – dort HomeClip offen lassen, bis die Datei drüben ist.
+- Alle Geräte auf 0.10.0 aktualisieren, sonst kennt das andere Gerät die „gespeichert“-Markierung nicht.
 
 ## Neu in 0.9.1 – Fotos werden nicht mehr verwechselt
 
@@ -142,7 +152,7 @@ Ohne Secrets baut der Workflow weiter wie bisher (mit Warnung).
 - Dateien: Speicher-Icon für **Speichern unter**, dazu Teilen, Löschen, und auf iPhone/Android für Medien **In Fotos sichern** im Drei-Punkte-Menü. Noch nicht lokal vorhandene Medien müssen zuerst geladen werden.
 - Ein einziges neues Plugin `file_saver: 0.7.0`: native Speichern-unter-Auswahl plus iOS/Android-Fotomediathek. Medien werden aus einem Dateipfad kopiert, nicht vollständig in Dart geladen.
 - iOS `NSPhotoLibraryAddUsageDescription` und `UIFileSharingEnabled` werden vom bestehenden Plist-Patcher ergänzt.
-- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.9.1.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
+- Windows: ZIP weiterhin vorhanden, optionaler **HomeClip-Windows-Setup-v0.10.0.exe** (Inno Setup, Startmenü-Eintrag, Deinstallation). Das ist eine normale installierbare Windows-Desktop-App, **kein Microsoft-Store-/MSIX-Paket**.
 
 ## GitHub verwenden
 
@@ -154,8 +164,8 @@ Ohne Secrets baut der Workflow weiter wie bisher (mit Warnung).
 ## Installieren
 
 - Android: APK installieren (Updates siehe „Android-Updates“ oben).
-- Windows: `HomeClip-Windows-v0.9.1-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
-- iOS: Ausgabe `HomeClip-iOS-v0.9.1-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
+- Windows: `HomeClip-Windows-v0.10.0-x64.zip` entpacken oder die Setup-EXE verwenden (falls sie erfolgreich erzeugt wurde). Der Windows-Installer ist nicht digital signiert und kann deshalb SmartScreen-Warnungen auslösen.
+- iOS: Ausgabe `HomeClip-iOS-v0.10.0-unsigned.ipa`. Die unsigned IPA ist **nicht direkt installierbar**; ein iPhone benötigt eine gültige Signatur vor der Installation.
 - Beim ersten Speichern in Fotos fragt iOS die erforderliche Fotomediathek-Berechtigung an. **Speichern unter** öffnet den iOS-Dokumentenpicker.
 
 ## Technische Grenzen und Kosten

@@ -43,4 +43,21 @@ void main() {
     expect(parsed.sha256, 'abc');
     expect(parsed.copyWith(localFileName: 'y').sha256, 'abc');
   });
+
+  test('"saved by" marker travels with the entry', () {
+    final item = ClipItem(
+      id: 'b',
+      kind: ClipKind.file,
+      createdAt: DateTime.utc(2026),
+      createdHlc: '1',
+      revisionHlc: '1',
+      originDeviceId: 'phone',
+      fileName: 'Bericht.pdf',
+    );
+    final claimed = item.copyWith(savedBy: 'pc', savedByName: 'Windows-PC', revisionHlc: '2');
+    final parsed = ClipItem.fromJson(Map<String, dynamic>.from(claimed.toNetworkJson())..remove('hasPayload'));
+    expect(parsed.savedBy, 'pc');
+    expect(parsed.savedByName, 'Windows-PC');
+    expect(parsed.copyWith(localFileName: 'x').savedBy, 'pc');
+  });
 }

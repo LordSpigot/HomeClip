@@ -206,10 +206,11 @@ class SettingsScreen extends StatelessWidget {
                           contentPadding: EdgeInsets.zero,
                           value: settings.autoSavePhotos,
                           onChanged: controller.setAutoSavePhotos,
-                          title: const Text('Neue Fotos automatisch sichern'),
+                          title: const Text('Empfangenes automatisch speichern'),
                           subtitle: Text(
-                            'Fotos von deinen anderen Geräten landen nach dem Empfang '
-                            'sofort in: ${ExportService.autoSaveTargetLabel}.'
+                            'Hier: ${ExportService.autoSaveTargetLabel}. Gespeichert wird nur '
+                            'auf dem ersten Gerät, das die Datei empfängt – deine anderen '
+                            'Geräte speichern sie dann nicht noch einmal.'
                             '${controller.autoSaveError != null ? '\nLetzter Fehler: ${controller.autoSaveError}' : ''}',
                           ),
                         ),

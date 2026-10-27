@@ -639,15 +639,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Expanded(child: tile(ClipKind.text, 'Text', 'Notiz, Link, Code')),
                     const SizedBox(width: 10),
-                    Expanded(child: tile(ClipKind.image, 'Foto', 'Aus der Galerie')),
+                    Expanded(child: tile(ClipKind.image, 'Fotos', 'Eins oder mehrere')),
                   ],
                 ),
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(child: tile(ClipKind.video, 'Video', 'Große Dateien auf Abruf')),
+                    Expanded(child: tile(ClipKind.video, 'Videos', 'Große Dateien auf Abruf')),
                     const SizedBox(width: 10),
-                    Expanded(child: tile(ClipKind.file, 'Datei', 'PDF, ZIP, alles')),
+                    Expanded(child: tile(ClipKind.file, 'Dateien', 'PDF, ZIP, mehrere')),
                   ],
                 ),
               ],
@@ -662,7 +662,12 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (choice == ClipKind.text) {
       await _textSheet();
     } else if (choice is ClipKind) {
-      await _guard(() => controller.pickAndAdd(choice));
+      await _guard(() async {
+        final summary = await controller.pickAndAdd(choice);
+        if (summary != null && summary.isNotEmpty && mounted) {
+          ClipActions.notify(context, summary);
+        }
+      });
     }
   }
 

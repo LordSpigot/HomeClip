@@ -170,6 +170,8 @@ class StorageService {
           localFileName: existing.localFileName,
           deletedAt: null,
           sha256: incoming.sha256 ?? existing.sha256,
+          savedBy: incoming.savedBy ?? existing.savedBy,
+          savedByName: incoming.savedByName ?? existing.savedByName,
         );
       }
       changedIds.add(incoming.id);
