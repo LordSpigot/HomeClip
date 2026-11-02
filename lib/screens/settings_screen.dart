@@ -2,8 +2,11 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
+import '../pairing/join_link.dart';
 import '../services/app_controller.dart';
+import '../services/desktop_service.dart';
 import '../services/export_service.dart';
 import '../theme/app_theme.dart';
 import '../version.dart';
@@ -151,6 +154,14 @@ class SettingsScreen extends StatelessWidget {
                       ),
                       const Divider(indent: 16, endIndent: 16),
                       ListTile(
+                        leading: const Icon(Icons.qr_code_2_rounded),
+                        title: const Text('Neues Gerät hinzufügen'),
+                        subtitle: const Text('QR-Code zeigen und mit dem neuen Gerät scannen'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => _showJoinCode(context, settings.networkKey),
+                      ),
+                      const Divider(indent: 16, endIndent: 16),
+                      ListTile(
                         leading: const Icon(Icons.radar_rounded),
                         title: const Text('Netzwerkdiagnose & Direktverbindung'),
                         subtitle: const Text('DNS-SD, IP-Adressen und Verbindungsfehler prüfen'),
@@ -218,6 +229,55 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SectionLabel('Benachrichtigungen'),
+                GlassSurface(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    value: settings.notifyNewItems,
+                    onChanged: controller.setNotifyNewItems,
+                    secondary: const Icon(Icons.notifications_active_rounded),
+                    title: const Text('Bei neuen Einträgen benachrichtigen'),
+                    subtitle: Text(
+                      Platform.isWindows
+                          ? 'Wenn ein anderes Gerät etwas hinzufügt und HomeClip im '
+                              'Hintergrund oder im Infobereich läuft.'
+                          : 'Wenn ein anderes Gerät etwas hinzufügt, während HomeClip im '
+                              'Hintergrund noch aktiv ist.',
+                    ),
+                  ),
+                ),
+                if (DesktopService.supported) ...[
+                  const SectionLabel('Windows'),
+                  GlassSurface(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                    child: Column(
+                      children: [
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: controller.autostart,
+                          onChanged: controller.desktop == null ? null : controller.setAutostart,
+                          secondary: const Icon(Icons.power_settings_new_rounded),
+                          title: const Text('Mit Windows starten'),
+                          subtitle: const Text(
+                            'HomeClip startet unsichtbar im Infobereich und ist sofort '
+                            'für deine anderen Geräte erreichbar.',
+                          ),
+                        ),
+                        const Divider(),
+                        const ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.keyboard_arrow_up_rounded),
+                          title: Text('Schließen = in den Infobereich'),
+                          subtitle: Text(
+                            '„X“ blendet das Fenster aus, HomeClip synchronisiert weiter. '
+                            'Beenden über das HomeClip-Symbol neben der Uhr (Rechtsklick).',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SectionLabel('Webserver im Heimnetz'),
                 _WebServerPanel(controller: controller),
                 if (desktop) ...[
@@ -230,6 +290,7 @@ class SettingsScreen extends StatelessWidget {
                         _Shortcut(keys: 'Strg + N', label: 'Neuen Text schreiben'),
                         _Shortcut(keys: 'Strg + F', label: 'Ablage durchsuchen'),
                         _Shortcut(keys: 'F5', label: 'Synchronisieren'),
+                        _Shortcut(keys: 'Ziehen & Ablegen', label: 'Dateien ins Fenster ziehen'),
                         _Shortcut(keys: 'Rechtsklick', label: 'Aktionen für einen Eintrag'),
                         _Shortcut(keys: 'Gedrückt halten', label: 'Aktionen per Touch'),
                       ],
@@ -266,6 +327,57 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  static Future<void> _showJoinCode(BuildContext context, String networkKey) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded),
+        title: const Text('Einrichtungs-Code zeigen?'),
+        content: const Text(
+          'Der QR-Code enthält deinen Netzwerkschlüssel. Wer ihn scannt, sieht '
+          'deine ganze Ablage. Nur für deine eigenen Geräte zeigen.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Abbrechen')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Zeigen')),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Neues Gerät hinzufügen'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _QrBox(data: JoinLink.build(networkKey)),
+              const SizedBox(height: 14),
+              const Text(
+                'Auf dem neuen Gerät HomeClip installieren, öffnen und '
+                '„QR-Code eines Geräts scannen“ tippen. Auf Windows: Link kopieren '
+                'und ins Schlüsselfeld einfügen.',
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: JoinLink.build(networkKey)));
+              if (context.mounted) _snack(context, 'Einrichtungs-Link kopiert');
+            },
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            label: const Text('Link kopieren'),
+          ),
+          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Fertig')),
+        ],
       ),
     );
   }
@@ -427,6 +539,32 @@ class _WebServerPanel extends StatelessWidget {
               ),
             for (final url in urls)
               _CopyRow(label: 'Adresse', value: url),
+            if (urls.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('Mit dem Handy öffnen'),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _QrBox(data: urls.first),
+                          const SizedBox(height: 12),
+                          Text('Mit der Kamera scannen, dann PIN ${controller.webPin ?? ''} eingeben.',
+                              textAlign: TextAlign.center),
+                        ],
+                      ),
+                      actions: [
+                        FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Fertig')),
+                      ],
+                    ),
+                  ),
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                  label: const Text('Als QR-Code zeigen'),
+                ),
+              ),
             _CopyRow(
               label: 'PIN',
               value: controller.webPin ?? '',
@@ -493,6 +631,38 @@ class _CopyRow extends StatelessWidget {
           ),
           ?trailing,
         ],
+      ),
+    );
+  }
+}
+
+/// QR code on a white tile (scans reliably in dark mode too).
+class _QrBox extends StatelessWidget {
+  const _QrBox({required this.data});
+  final String data;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: SizedBox.square(
+        dimension: 220,
+        child: QrImageView(
+          data: data,
+          size: 220,
+          padding: EdgeInsets.zero,
+          backgroundColor: Colors.white,
+          errorCorrectionLevel: QrErrorCorrectLevel.M,
+          eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.square, color: Colors.black),
+          dataModuleStyle: const QrDataModuleStyle(
+            dataModuleShape: QrDataModuleShape.square,
+            color: Colors.black,
+          ),
+        ),
       ),
     );
   }

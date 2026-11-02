@@ -7,18 +7,28 @@ import 'package:flutter/services.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/app_controller.dart';
+import 'services/desktop_service.dart';
 import 'services/settings_service.dart';
 import 'theme/app_theme.dart';
 import 'version.dart';
 import 'widgets/homeclip_logo.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  startedHidden = args.contains(DesktopService.startMinimizedArg);
+  // Windows: "X" hides to the notification area instead of quitting.
+  try {
+    await DesktopService.ensureInitialized()
+        .timeout(const Duration(seconds: 3));
+  } catch (_) {}
   // Draw Flutter's first frame immediately. Until 0.7.0 all start-up work ran
   // before runApp(), so any hang there left Android's native splash (just the
   // logo) on screen forever without any hint what was wrong.
   runApp(const HomeClipBootstrap());
 }
+
+/// Windows autostart: started with "--minimized", only the tray symbol shows.
+bool startedHidden = false;
 
 /// Shows a start screen, initialises the app step by step and reports which
 /// step fails or hangs instead of freezing on the splash logo.
@@ -90,6 +100,9 @@ class _HomeClipBootstrapState extends State<HomeClipBootstrap> {
         );
       }
       unawaited(_controller.startNetworkingAfterUi());
+      unawaited(_controller
+          .startDesktop(startedHidden: startedHidden)
+          .catchError((Object _) {}));
     });
   }
 

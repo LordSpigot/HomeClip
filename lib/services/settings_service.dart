@@ -14,6 +14,7 @@ class AppSettings {
     required this.autoDownloadBytes,
     this.autoSavePhotos = true,
     this.autoSaveSince,
+    this.notifyNewItems = true,
   });
 
   final String deviceId;
@@ -29,6 +30,10 @@ class AppSettings {
   /// turning the feature on never floods the gallery with the old history.
   final DateTime? autoSaveSince;
 
+  /// Show a system notification when another device adds something while
+  /// HomeClip is in the background.
+  final bool notifyNewItems;
+
   String get roomHash =>
       sha256.convert(utf8.encode(networkKey)).toString().substring(0, 16);
 
@@ -39,6 +44,7 @@ class AppSettings {
     int? autoDownloadBytes,
     bool? autoSavePhotos,
     DateTime? autoSaveSince,
+    bool? notifyNewItems,
   }) =>
       AppSettings(
         deviceId: deviceId,
@@ -48,6 +54,7 @@ class AppSettings {
         autoDownloadBytes: autoDownloadBytes ?? this.autoDownloadBytes,
         autoSavePhotos: autoSavePhotos ?? this.autoSavePhotos,
         autoSaveSince: autoSaveSince ?? this.autoSaveSince,
+        notifyNewItems: notifyNewItems ?? this.notifyNewItems,
       );
 }
 
@@ -59,6 +66,7 @@ class SettingsService {
   static const _autoDownloadKey = 'auto_download_bytes';
   static const _autoSaveKey = 'auto_save_photos';
   static const _autoSaveSinceKey = 'auto_save_since_ms';
+  static const _notifyKey = 'notify_new_items';
 
   // Initialize the platform-backed preferences only when settings are used.
   // Widget-only tests can create a controller without touching native plugins.
@@ -77,6 +85,7 @@ class SettingsService {
     final threshold =
         await _prefs.getInt(_autoDownloadKey) ?? 50 * 1024 * 1024;
     final autoSave = await _prefs.getBool(_autoSaveKey) ?? true;
+    final notify = await _prefs.getBool(_notifyKey) ?? true;
     var sinceMs = await _prefs.getInt(_autoSaveSinceKey);
     if (sinceMs == null) {
       // First start with this feature: start from now, not from the history.
@@ -92,6 +101,7 @@ class SettingsService {
       autoDownloadBytes: threshold,
       autoSavePhotos: autoSave,
       autoSaveSince: DateTime.fromMillisecondsSinceEpoch(sinceMs, isUtc: true),
+      notifyNewItems: notify,
     );
   }
 
@@ -115,6 +125,7 @@ class SettingsService {
     await _prefs.setString(_themeModeKey, settings.themeMode);
     await _prefs.setInt(_autoDownloadKey, settings.autoDownloadBytes);
     await _prefs.setBool(_autoSaveKey, settings.autoSavePhotos);
+    await _prefs.setBool(_notifyKey, settings.notifyNewItems);
     final since = settings.autoSaveSince;
     if (since != null) {
       await _prefs.setInt(_autoSaveSinceKey, since.millisecondsSinceEpoch);

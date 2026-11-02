@@ -2,26 +2,35 @@
 // fonts): works without internet and satisfies the strict CSP, which allows
 // only same-origin scripts and styles (no inline code).
 
-const _logoGlyph =
-    '<path d="M300 444 L512 266 L724 444 L724 702 Q724 758 668 758 L356 758 '
-    'Q300 758 300 702 Z" fill="none" stroke="#fff" stroke-width="60" '
-    'stroke-linejoin="round" stroke-linecap="round"/>'
-    '<rect x="392" y="526" width="240" height="48" rx="24" fill="#5EE7F5"/>'
-    '<rect x="392" y="618" width="160" height="48" rx="24" fill="#fff"/>';
+// Logo artwork generated from tool/branding/logo.py (OLED tile, metal clip).
+const _logoArt =
+    '<defs><linearGradient id="hc-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'
+    '#16171C"/><stop offset="1" stop-color="#000000"/></linearGradient><radialGradient id="hc-g'
+    'low" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#6D5CFF" stop-opacity="0.22"/>'
+    '<stop offset="1" stop-color="#6D5CFF" stop-opacity="0"/></radialGradient><linearGradient i'
+    'd="hc-wave" gradientUnits="userSpaceOnUse" x1="204.8" y1="204.8" x2="819.2" y2="512"><stop'
+    ' offset="0" stop-color="#8E7DFF"/><stop offset="1" stop-color="#5EE7F5"/></linearGradient>'
+    '<linearGradient id="hc-metal" gradientUnits="userSpaceOnUse" x1="307.2" y1="430.08" x2="71'
+    '6.8" y2="839.68"><stop offset="0" stop-color="#FFFFFF"/><stop offset="0.45" stop-color="#B'
+    '7BECD"/><stop offset="0.7" stop-color="#E9EDF5"/><stop offset="1" stop-color="#8E96A8"/></'
+    'linearGradient></defs><rect width="1024" height="1024" rx="230" fill="url(#hc-bg)"/><rect '
+    'width="1024" height="1024" rx="230" fill="url(#hc-glow)"/><path d="M380.2 314.4 A172 172 0'
+    ' 0 1 643.8 314.4 M283.7 233.4 A298 298 0 0 1 740.3 233.4" fill="none" stroke="url(#hc-wave'
+    ')" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/><path d="M607 474 V70'
+    '7 A95 95 0 0 1 417 707 V455.5 A63.5 63.5 0 0 1 544 455.5 V694.4 A32 32 0 0 1 480 694.4 V51'
+    '5" fill="none" stroke="#4A5061" stroke-width="50" stroke-linecap="round" stroke-linejoin="'
+    'round"/><path d="M607 474 V707 A95 95 0 0 1 417 707 V455.5 A63.5 63.5 0 0 1 544 455.5 V694'
+    '.4 A32 32 0 0 1 480 694.4 V515" fill="none" stroke="url(#hc-metal)" stroke-width="44" stro'
+    'ke-linecap="round" stroke-linejoin="round"/><path d="M607 474 V707 A95 95 0 0 1 417 707 V4'
+    '55.5 A63.5 63.5 0 0 1 544 455.5 V694.4 A32 32 0 0 1 480 694.4 V515" fill="none" stroke="#F'
+    'FFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.8'
+    '5" transform="translate(-8 -6)"/>';
 
 const _logoSvg =
-    '<svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true">'
-    '<defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">'
-    '<stop offset="0" stop-color="#7C6CFF"/><stop offset="1" stop-color="#4F46E5"/>'
-    '</linearGradient></defs>'
-    '<rect width="1024" height="1024" rx="230" fill="url(#lg)"/>$_logoGlyph</svg>';
+    '<svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true">$_logoArt</svg>';
 
 const faviconSvg =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
-    '<defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">'
-    '<stop offset="0" stop-color="#7C6CFF"/><stop offset="1" stop-color="#4F46E5"/>'
-    '</linearGradient></defs>'
-    '<rect width="1024" height="1024" rx="230" fill="url(#lg)"/>$_logoGlyph</svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">$_logoArt</svg>';
 
 String _escape(String value) => value
     .replaceAll('&', '&amp;')

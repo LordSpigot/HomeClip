@@ -1,10 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../pairing/join_link.dart';
 import '../services/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/homeclip_logo.dart';
+import 'qr_scan_screen.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key, required this.controller});
@@ -135,11 +139,20 @@ class _SetupScreenState extends State<SetupScreen> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Mindestens 12 Zeichen. Neu hier? Erzeuge einen Schlüssel und '
-                            'füge ihn auf deinen anderen Geräten ein.',
+                            'Mindestens 12 Zeichen. Schon ein Gerät eingerichtet? Dort unter '
+                            'Einstellungen → „Neues Gerät hinzufügen“ den QR-Code zeigen. '
+                            'Neu hier? Erzeuge einen Schlüssel.',
                             style: theme.textTheme.bodySmall,
                           ),
                           const SizedBox(height: 14),
+                          if (Platform.isAndroid || Platform.isIOS) ...[
+                            FilledButton.tonalIcon(
+                              onPressed: _busy ? null : _scan,
+                              icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                              label: const Text('QR-Code eines Geräts scannen'),
+                            ),
+                            const SizedBox(height: 10),
+                          ],
                           OutlinedButton.icon(
                             onPressed: _busy ? null : _generate,
                             icon: const Icon(Icons.auto_awesome_rounded, size: 18),
@@ -173,8 +186,17 @@ class _SetupScreenState extends State<SetupScreen> {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim();
     if (text != null && text.isNotEmpty) {
-      setState(() => _keyController.text = text);
+      setState(() => _keyController.text = JoinLink.parseKey(text) ?? text);
     }
+  }
+
+  Future<void> _scan() async {
+    final key = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScanScreen()),
+    );
+    if (key == null || !mounted) return;
+    setState(() => _keyController.text = key);
+    await _continue();
   }
 
   Future<void> _generate() async {
@@ -193,7 +215,7 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Future<void> _continue() async {
     if (_busy) return;
-    final key = _keyController.text.trim();
+    final key = JoinLink.parseKey(_keyController.text) ?? '';
     if (key.length < 12) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Bitte mindestens 12 Zeichen verwenden.')),

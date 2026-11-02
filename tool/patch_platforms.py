@@ -134,6 +134,19 @@ if manifest.exists():
                 )
             else:
                 warn('Android: build.gradle.kts layout differs, release signing not patched')
+        # flutter_local_notifications needs core library desugaring.
+        if 'isCoreLibraryDesugaringEnabled' not in gradle_text:
+            marker = '        targetCompatibility = JavaVersion.VERSION_17\n'
+            if marker in gradle_text:
+                gradle_text = gradle_text.replace(
+                    marker, marker + '        isCoreLibraryDesugaringEnabled = true\n', 1)
+                gradle_text = gradle_text.rstrip() + (
+                    '\n\ndependencies {\n'
+                    '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n'
+                    '}\n'
+                )
+            else:
+                warn('Android: compileOptions not found, desugaring not enabled')
         gradle.write_text(gradle_text, encoding='utf-8')
 
     # Battery: Android 9+ knows the remaining charge time itself
@@ -157,16 +170,36 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {{
+    private val pendingShares = mutableListOf<Map<String, Any?>>()
+    private var shareChannel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        // HomeClip: "Teilen -> HomeClip" (files/text from other apps).
+        shareChannel = MethodChannel(messenger, "homeclip/share").also {{ channel ->
+            channel.setMethodCallHandler {{ call, result ->
+                if (call.method == "takePending") {{
+                    val items = synchronized(pendingShares) {{
+                        ArrayList(pendingShares).also {{ pendingShares.clear() }}
+                    }}
+                    result.success(items)
+                }} else {{
+                    result.notImplemented()
+                }}
+            }}
+        }}
+        handleShareIntent(intent)
         // HomeClip: exact remaining charge time (Android 9+), -1 if unknown.
         MethodChannel(messenger, "homeclip/battery")
             .setMethodCallHandler {{ call, result ->
@@ -208,6 +241,80 @@ class MainActivity : FlutterActivity() {{
                     result.error("keepalive", e.message, null)
                 }}
             }}
+    }}
+
+    override fun onNewIntent(intent: Intent) {{
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }}
+
+    private fun handleShareIntent(intent: Intent?) {{
+        if (intent == null) return
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (intent.getBooleanExtra("homeclip_handled", false)) return
+        intent.putExtra("homeclip_handled", true)
+        val uris = ArrayList<Uri>()
+        if (action == Intent.ACTION_SEND) {{
+            streamExtra(intent)?.let {{ uris.add(it) }}
+        }} else {{
+            streamListExtra(intent)?.let {{ uris.addAll(it) }}
+        }}
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        // Copy on a worker thread: shared videos can be large.
+        Thread {{
+            val items = ArrayList<Map<String, Any?>>()
+            val dir = File(cacheDir, "shared/" + System.currentTimeMillis())
+            for (uri in uris) {{
+                copyShared(uri, dir)?.let {{ items.add(it) }}
+            }}
+            if (uris.isEmpty() && !text.isNullOrBlank()) items.add(mapOf("text" to text))
+            if (items.isEmpty()) return@Thread
+            synchronized(pendingShares) {{ pendingShares.addAll(items) }}
+            runOnUiThread {{ shareChannel?.invokeMethod("shared", null) }}
+        }}.start()
+    }}
+
+    @Suppress("DEPRECATION")
+    private fun streamExtra(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        }} else {{
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }}
+
+    @Suppress("DEPRECATION")
+    private fun streamListExtra(intent: Intent): List<Uri>? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        }} else {{
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+        }}
+
+    private fun copyShared(uri: Uri, dir: File): Map<String, Any?>? {{
+        return try {{
+            var name: String? = null
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {{ cursor ->
+                if (cursor.moveToFirst()) name = cursor.getString(0)
+            }}
+            val safe = (name ?: uri.lastPathSegment ?: "Datei")
+                .substringAfterLast('/')
+                .map {{ c -> if (c < ' ' || "\\\\/:*?\\"<>|".indexOf(c) >= 0) '_' else c }}.joinToString("")
+                .ifBlank {{ "Datei" }}
+            dir.mkdirs()
+            var target = File(dir, safe)
+            var counter = 2
+            while (target.exists()) {{
+                target = File(dir, "${{counter}}_$safe")
+                counter++
+            }}
+            val input = contentResolver.openInputStream(uri) ?: return null
+            input.use {{ source -> target.outputStream().use {{ source.copyTo(it) }} }}
+            mapOf("path" to target.absolutePath, "name" to safe, "mime" to contentResolver.getType(uri))
+        }} catch (e: Exception) {{
+            null
+        }}
     }}
 
     private fun askForNotifications() {{
@@ -323,6 +430,25 @@ class HomeClipKeepAliveService : Service() {{
             manifest_text = (manifest_text[:end + 1]
                              + ''.join(f'\n    <uses-permission android:name="{x}" />' for x in missing)
                              + manifest_text[end + 1:])
+        if 'android.intent.action.SEND_MULTIPLE' not in manifest_text:
+            share_filters = (
+                '            <!-- HomeClip: appear in the system share sheet. -->\n'
+                '            <intent-filter>\n'
+                '                <action android:name="android.intent.action.SEND" />\n'
+                '                <category android:name="android.intent.category.DEFAULT" />\n'
+                '                <data android:mimeType="*/*" />\n'
+                '            </intent-filter>\n'
+                '            <intent-filter>\n'
+                '                <action android:name="android.intent.action.SEND_MULTIPLE" />\n'
+                '                <category android:name="android.intent.category.DEFAULT" />\n'
+                '                <data android:mimeType="*/*" />\n'
+                '            </intent-filter>\n'
+                '        </activity>'
+            )
+            if '        </activity>' in manifest_text:
+                manifest_text = manifest_text.replace('        </activity>', share_filters, 1)
+            else:
+                warn('Android: </activity> not found, share target not added')
         if 'HomeClipKeepAliveService' not in manifest_text:
             manifest_text = manifest_text.replace(
                 '    </application>',
@@ -356,6 +482,9 @@ if plist.exists():
     )
     settings['NSPhotoLibraryUsageDescription'] = (
         'HomeClip greift nur beim gewünschten Speichern auf die Fotomediathek zu.'
+    )
+    settings['NSCameraUsageDescription'] = (
+        'HomeClip nutzt die Kamera nur zum Scannen des Einrichtungs-QR-Codes.'
     )
     settings['UIFileSharingEnabled'] = True
     settings['LSSupportsOpeningDocumentsInPlace'] = True
@@ -419,6 +548,8 @@ if runner.exists():
         '  if (single_instance != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {\n'
         '    HWND running = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"' + APP_NAME + '");\n'
         '    if (running != nullptr) {\n'
+        '      // Hidden in the notification area (tray) -> show it again.\n'
+        '      if (!::IsWindowVisible(running)) ::ShowWindow(running, SW_SHOW);\n'
         '      if (::IsIconic(running)) ::ShowWindow(running, SW_RESTORE);\n'
         '      ::SetForegroundWindow(running);\n'
         '    }\n'
@@ -503,6 +634,22 @@ if runner.exists():
         '      return 0;\n'
         '    }\n',
         'Windows minimum size',
+    )
+    # Autostart with "--minimized": start hidden in the notification area.
+    patch_text(runner / 'flutter_window.cpp', '#include <optional>\n',
+               '#include <cwchar>\n#include <optional>\n', 'Windows cwchar include')
+    patch_text(
+        runner / 'flutter_window.cpp',
+        '  flutter_controller_->engine()->SetNextFrameCallback([&]() {\n'
+        '    this->Show();\n'
+        '  });\n',
+        '  flutter_controller_->engine()->SetNextFrameCallback([&]() {\n'
+        '    // HomeClip: autostart passes --minimized -> stay in the tray.\n'
+        '    if (wcsstr(::GetCommandLineW(), L"--minimized") == nullptr) {\n'
+        '      this->Show();\n'
+        '    }\n'
+        '  });\n',
+        'Windows start minimized to tray',
     )
     print(f'Windows: branding applied ({copied} files: light + dark app icon), title "{APP_NAME}", min size 380x560, single instance')
 

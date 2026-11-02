@@ -1,6 +1,6 @@
 ﻿; Version is passed by CI via /DAppVersion=...; the default must match pubspec.yaml.
 #ifndef AppVersion
-#define AppVersion "0.10.0"
+#define AppVersion "0.11.0"
 #endif
 ; Target architecture, passed by CI via /DAppArch=x64 or /DAppArch=arm64.
 ; arm64 = native build for Windows on Arm (e.g. Surface Laptop 7th Edition
@@ -60,6 +60,10 @@ Source: "{#BuildOutput}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 [Icons]
 Name: "{group}\HomeClip"; Filename: "{app}\homeclip.exe"
 Name: "{autodesktop}\HomeClip"; Filename: "{app}\homeclip.exe"; Tasks: desktopicon
+
+[Registry]
+; "Mit Windows starten" (set by the app itself): remove it on uninstall.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "HomeClip"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 ; Only for "all users" installs (admin): a private-profile inbound rule, so

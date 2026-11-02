@@ -83,82 +83,110 @@ def pill(rect) -> str:
             f'H{x + r:g} A{r:g} {r:g} 0 0 1 {x + r:g} {y:g} Z')
 
 
-# The launcher shows the inner 72 of the 108 dp adaptive canvas. 0.0705 makes
-# the house take the same share of the visible icon as on iOS and Windows
-# (~54 %); 0.085 (until 0.7.1) made the Android glyph visibly larger.
+# The launcher shows the inner 72 of the 108 dp adaptive canvas. 0.0705 keeps
+# the glyph at the same share of the visible icon as on iOS and Windows.
 GLYPH_SCALE = 0.0705
 GLYPH_SHIFT = 54 - 512 * GLYPH_SCALE
 
 
-def _stroke_attr(stroke: str) -> tuple[str, str]:
-    """Plain colour, or 'gradient' for the dark-mode glyph gradient."""
-    if stroke != 'gradient':
-        return f'android:strokeColor="{stroke}"', ''
-    # Same direction as the gD gradient in logo.py, in 1024 canvas units.
-    gradient = f'''
-            <aapt:attr name="android:strokeColor">
+def _argb(hex_color: str, alpha: str = 'FF') -> str:
+    return f'#{alpha}{hex_color.lstrip("#").upper()}'
+
+
+def _gradient_attr(attr: str, coords, stops) -> str:
+    x1, y1, x2, y2 = (v * 1024 for v in coords)
+    items = ''.join(
+        f'\n                    <item android:offset="{o}" android:color="{_argb(c)}" />'
+        for o, c in stops)
+    return f'''
+            <aapt:attr name="{attr}">
                 <gradient
                     android:type="linear"
-                    android:startX="{0.2 * 1024:.0f}"
-                    android:startY="{0.2 * 1024:.0f}"
-                    android:endX="{0.8 * 1024:.0f}"
-                    android:endY="{0.85 * 1024:.0f}">
-                    <item android:offset="0" android:color="#FF{logo.GLYPH_DARK_A[1:]}" />
-                    <item android:offset="1" android:color="#FF{logo.GLYPH_DARK_B[1:]}" />
+                    android:startX="{x1:.0f}"
+                    android:startY="{y1:.0f}"
+                    android:endX="{x2:.0f}"
+                    android:endY="{y2:.0f}">{items}
                 </gradient>
             </aapt:attr>'''
-    return '', gradient
 
 
-def android_glyph(stroke: str, line1: str, line2: str) -> str:
-    stroke_color, stroke_gradient = _stroke_attr(stroke)
-    if stroke_gradient:
-        house = f'''        <path
-            android:pathData="{logo.HOUSE}"
-            android:strokeWidth="{logo.STROKE}"
-            android:strokeLineJoin="round"
-            android:strokeLineCap="round">{stroke_gradient}
-        </path>'''
-    else:
-        house = f'''        <path
-            android:pathData="{logo.HOUSE}"
-            {stroke_color}
-            android:strokeWidth="{logo.STROKE}"
-            android:strokeLineJoin="round"
-            android:strokeLineCap="round" />'''
+def _stroke_path(data: str, width: float, *, color: str | None = None,
+                 gradient: str = '', alpha: float | None = None) -> str:
+    attrs = [f'android:pathData="{data}"', f'android:strokeWidth="{width:g}"',
+             'android:strokeLineCap="round"', 'android:strokeLineJoin="round"']
+    if color:
+        attrs.append(f'android:strokeColor="{color}"')
+    if alpha is not None:
+        attrs.append(f'android:strokeAlpha="{alpha:g}"')
+    joined = '\n            '.join(attrs)
+    if gradient:
+        return f'        <path\n            {joined}>{gradient}\n        </path>'
+    return f'        <path\n            {joined} />'
+
+
+def glyph_paths(mono: bool) -> str:
+    """The logo glyph as Android vector paths in the 1024 canvas."""
+    if mono:
+        return '\n'.join([
+            _stroke_path(logo.arcs_path(), logo.ARC_W, color='#FFFFFFFF'),
+            _stroke_path(logo.clip_path(), logo.WIRE, color='#FFFFFFFF'),
+        ])
+    hx, hy = logo.HIGHLIGHT_SHIFT
+    return '\n'.join([
+        _stroke_path(logo.arcs_path(), logo.ARC_W, gradient=_gradient_attr(
+            'android:strokeColor', logo.WAVE_GRADIENT, (('0', logo.WAVE_A), ('1', logo.WAVE_B)))),
+        _stroke_path(logo.clip_path(), logo.OUTLINE, color=_argb(logo.EDGE)),
+        _stroke_path(logo.clip_path(), logo.WIRE, gradient=_gradient_attr(
+            'android:strokeColor', logo.METAL_GRADIENT, logo.METAL)),
+        f'        <group android:translateX="{hx}" android:translateY="{hy}">',
+        '    ' + _stroke_path(logo.clip_path(), logo.HIGHLIGHT, color='#FFFFFFFF', alpha=0.85)
+        .replace('\n', '\n    '),
+        '        </group>',
+    ])
+
+
+def vector(size_dp: int, scale: float, shift: float, body: str) -> str:
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
+    android:width="{size_dp}dp"
+    android:height="{size_dp}dp"
+    android:viewportWidth="{size_dp}"
+    android:viewportHeight="{size_dp}">
     <group
-        android:scaleX="{GLYPH_SCALE}"
-        android:scaleY="{GLYPH_SCALE}"
-        android:translateX="{GLYPH_SHIFT:.3f}"
-        android:translateY="{GLYPH_SHIFT:.3f}">
-{house}
-        <path android:fillColor="{line1}" android:pathData="{pill(logo.LINE1)}" />
-        <path android:fillColor="{line2}" android:pathData="{pill(logo.LINE2)}" />
+        android:scaleX="{scale:.5f}"
+        android:scaleY="{scale:.5f}"
+        android:translateX="{shift:.3f}"
+        android:translateY="{shift:.3f}">
+{body}
     </group>
 </vector>
 '''
 
 
-def android_background(dark: bool = False) -> str:
-    # Same base gradient + soft glow as logo.svg(), so the Android tile looks
-    # exactly like the iOS and Windows icons.
-    if dark:
-        start, end = logo.NIGHT_TOP, logo.NIGHT_BOTTOM
-        coords = 'android:startX="54" android:startY="0" android:endX="54" android:endY="108"'
-        glow = ('android:centerX="54" android:centerY="45.4" android:gradientRadius="59.4"',
-                f'#61{logo.VIOLET[1:]}', f'#00{logo.VIOLET[1:]}', '1')
-    else:
-        start, end = logo.VIOLET, logo.INDIGO
-        coords = 'android:startX="0" android:startY="0" android:endX="108" android:endY="108"'
-        glow = ('android:centerX="27" android:centerY="16.2" android:gradientRadius="97.2"',
-                '#47FFFFFF', '#00FFFFFF', '0.6')
+def android_glyph(mono: bool = False) -> str:
+    return vector(108, GLYPH_SCALE, GLYPH_SHIFT, glyph_paths(mono))
+
+
+# Status bar icon for notifications: white glyph filling the 24 dp canvas.
+# Glyph incl. stroke spans y 200..824 (624 units), centred on 512.
+STAT_SCALE = 22 / 640
+STAT_SHIFT = 12 - 512 * STAT_SCALE
+
+
+def android_status_icon() -> str:
+    return vector(24, STAT_SCALE, STAT_SHIFT, glyph_paths(True))
+
+
+# Drawables only referenced from Dart would be removed by resource shrinking.
+KEEP = '''<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_homeclip" />
+'''
+
+
+def android_background() -> str:
+    # Same OLED tile as logo.svg(): near-black gradient + faint violet glow.
     return f'''<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -170,9 +198,9 @@ def android_background(dark: bool = False) -> str:
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                {coords}>
-                <item android:offset="0" android:color="#FF{start[1:]}" />
-                <item android:offset="1" android:color="#FF{end[1:]}" />
+                android:startX="54" android:startY="0" android:endX="54" android:endY="108">
+                <item android:offset="0" android:color="{_argb(logo.BG_TOP)}" />
+                <item android:offset="1" android:color="{_argb(logo.BG_BOTTOM)}" />
             </gradient>
         </aapt:attr>
     </path>
@@ -180,9 +208,9 @@ def android_background(dark: bool = False) -> str:
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                {glow[0]}>
-                <item android:offset="0" android:color="{glow[1]}" />
-                <item android:offset="{glow[3]}" android:color="{glow[2]}" />
+                android:centerX="54" android:centerY="54" android:gradientRadius="54">
+                <item android:offset="0" android:color="{_argb(logo.GLOW, '38')}" />
+                <item android:offset="1" android:color="{_argb(logo.GLOW, '00')}" />
             </gradient>
         </aapt:attr>
     </path>
@@ -259,16 +287,12 @@ def build_android(r: Renderer):
         save_png(r.png(light_tile, size), res / f'drawable-{dpi}/splash_logo.png')
         save_png(r.png(dark_tile, size), res / f'drawable-night-{dpi}/splash_logo.png')
     write(res / 'mipmap-anydpi-v26/ic_launcher.xml', ADAPTIVE)
+    # One OLED artwork for light and dark mode.
     write(res / 'drawable/ic_launcher_background.xml', android_background())
-    write(res / 'drawable/ic_launcher_foreground.xml',
-          android_glyph('#FFFFFFFF', f'#FF{logo.CYAN[1:]}', '#FFFFFFFF'))
-    # Dark mode: launchers that resolve resources with the night qualifier
-    # (e.g. Pixel Launcher) show the same dark tile as iOS and Windows.
-    write(res / 'drawable-night/ic_launcher_background.xml', android_background(dark=True))
-    write(res / 'drawable-night/ic_launcher_foreground.xml',
-          android_glyph('gradient', f'#FF{logo.CYAN[1:]}', f'#FF{logo.GLYPH_DARK_A[1:]}'))
-    write(res / 'drawable/ic_launcher_monochrome.xml',
-          android_glyph('#FFFFFFFF', '#FFFFFFFF', '#FFFFFFFF'))
+    write(res / 'drawable/ic_launcher_foreground.xml', android_glyph())
+    write(res / 'drawable/ic_launcher_monochrome.xml', android_glyph(mono=True))
+    write(res / 'drawable/ic_stat_homeclip.xml', android_status_icon())
+    write(res / 'raw/homeclip_keep.xml', KEEP)
     write(res / 'drawable/launch_background.xml', LAUNCH_BACKGROUND)
     write(res / 'drawable-v21/launch_background.xml', LAUNCH_BACKGROUND)
     write(res / 'values/colors.xml', colors(SPLASH_LIGHT))
@@ -350,6 +374,10 @@ def build_windows(r: Renderer):
         target = PLATFORM / f'windows/runner/resources/{name}'
         target.parent.mkdir(parents=True, exist_ok=True)
         frames[-1].save(target, format='ICO', sizes=[(s, s) for s in sizes], append_images=frames[:-1])
+    # Notification-area (tray) symbol, loaded by tray_manager as a Flutter asset.
+    tray = ROOT / 'assets/tray/app_icon.ico'
+    tray.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PLATFORM / 'windows/runner/resources/app_icon.ico', tray)
 
 
 def build_marketing(r: Renderer):

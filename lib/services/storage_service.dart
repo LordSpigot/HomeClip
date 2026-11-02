@@ -31,6 +31,10 @@ class StorageService {
   /// completely (pull or push). Used for "save new photos to the gallery".
   void Function(ClipItem item)? onPayloadWritten;
 
+  /// Called with entries from other devices that were not known before
+  /// (used for "neuer Eintrag" notifications).
+  void Function(List<ClipItem> items)? onNewRemoteItems;
+
   // Ids already copied into Photos/Gallery/Pictures (device-local).
   final Set<String> _exported = {};
   File? _exportedFile;
@@ -142,11 +146,13 @@ class StorageService {
 
   Future<Set<String>> mergeRemoteBatch(Iterable<ClipItem> incomingItems) async {
     final changedIds = <String>{};
+    final added = <ClipItem>[];
     for (final incoming in incomingItems) {
       final existing = _items[incoming.id];
       if (existing == null) {
         _items[incoming.id] = incoming.copyWith(clearLocalFileName: true);
         changedIds.add(incoming.id);
+        if (!incoming.isDeleted) added.add(incoming);
         continue;
       }
 
@@ -177,6 +183,11 @@ class StorageService {
       changedIds.add(incoming.id);
     }
     if (changedIds.isNotEmpty) await _saveIndex();
+    if (added.isNotEmpty) {
+      try {
+        onNewRemoteItems?.call(added);
+      } catch (_) {}
+    }
     return changedIds;
   }
 

@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 /// Which logo artwork to draw.
@@ -6,7 +8,8 @@ import 'package:flutter/material.dart';
 /// dark-mode artwork automatically whenever the app is in dark mode.
 enum HomeClipLogoVariant { auto, light, dark }
 
-/// The HomeClip mark: a house outline holding two clipboard lines.
+/// The HomeClip mark: a metal paperclip as the dot of a Wi-Fi symbol on an
+/// almost black (OLED) tile – the same artwork in light and dark mode.
 ///
 /// Drawn with a [CustomPainter] from the same 1024×1024 geometry as the app
 /// icons (tool/branding/logo.py), so it is pixel-sharp at any size and needs
@@ -94,34 +97,61 @@ class HomeClipLogoPainter extends CustomPainter {
     this.glyphColor,
   });
 
+  /// Kept for API/tests; since 0.11.0 both modes use the OLED artwork.
   final bool dark;
   final bool showTile;
   final Color? glyphColor;
 
-  // Brand palette (keep in sync with tool/branding/logo.py).
+  // Palette (keep in sync with tool/branding/logo.py).
   static const indigo = Color(0xFF4F46E5);
   static const violet = Color(0xFF7C6CFF);
   static const cyan = Color(0xFF5EE7F5);
-  static const nightTop = Color(0xFF151A33);
-  static const nightBottom = Color(0xFF05060B);
-  static const glyphDarkA = Color(0xFFB9C2FF);
-  static const glyphDarkB = Color(0xFF7DE9F7);
+  static const bgTop = Color(0xFF16171C);
+  static const bgBottom = Color(0xFF000000);
+  static const glow = Color(0xFF6D5CFF);
+  static const waveA = Color(0xFF8E7DFF);
+  static const waveB = Color(0xFF5EE7F5);
+  static const edge = Color(0xFF4A5061);
+  static const metal = [Color(0xFFFFFFFF), Color(0xFFB7BECD), Color(0xFFE9EDF5), Color(0xFF8E96A8)];
+  static const metalStops = [0.0, 0.45, 0.7, 1.0];
 
   static const _canvas = 1024.0;
   static const _tileRadius = 230.0;
-  static const _stroke = 60.0;
-  static const _line1 = Rect.fromLTWH(392, 526, 240, 48);
-  static const _line2 = Rect.fromLTWH(392, 618, 160, 48);
+  static const _wire = 44.0;
+  static const _outline = 50.0;
+  static const _highlight = 9.0;
+  static const _arcWidth = 54.0;
 
-  static Path housePath() => Path()
-    ..moveTo(300, 444)
-    ..lineTo(512, 266)
-    ..lineTo(724, 444)
-    ..lineTo(724, 702)
-    ..quadraticBezierTo(724, 758, 668, 758)
-    ..lineTo(356, 758)
-    ..quadraticBezierTo(300, 758, 300, 702)
-    ..close();
+  /// Paperclip ("Gem" clip) as one wire, numbers from logo.clip_points().
+  static Path clipPath() => Path()
+    ..moveTo(607, 474)
+    ..lineTo(607, 707)
+    ..arcToPoint(const Offset(417, 707), radius: const Radius.circular(95))
+    ..lineTo(417, 455.5)
+    ..arcToPoint(const Offset(544, 455.5), radius: const Radius.circular(63.5))
+    ..lineTo(544, 694.4)
+    ..arcToPoint(const Offset(480, 694.4), radius: const Radius.circular(32))
+    ..lineTo(480, 515);
+
+  /// The two Wi-Fi arcs (centre 512/425, radii 172 and 298, ±50°).
+  static Path arcsPath() {
+    final path = Path();
+    for (final r in const [172.0, 298.0]) {
+      final x0 = 512 - r * 0.766;
+      final x1 = 512 + r * 0.766;
+      final y = 425 - r * 0.643;
+      path
+        ..moveTo(x0, y)
+        ..arcToPoint(Offset(x1, y), radius: Radius.circular(r));
+    }
+    return path;
+  }
+
+  static Paint _stroke(double width) => Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = width
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -135,103 +165,64 @@ class HomeClipLogoPainter extends CustomPainter {
 
     const full = Rect.fromLTWH(0, 0, _canvas, _canvas);
     if (showTile) {
-      final tile = RRect.fromRectAndRadius(
-        full,
-        const Radius.circular(_tileRadius),
-      );
+      final tile = RRect.fromRectAndRadius(full, const Radius.circular(_tileRadius));
       canvas.save();
       canvas.clipRRect(tile);
-      if (dark) {
-        canvas.drawRect(
-          full,
-          Paint()
-            ..shader = const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [nightTop, nightBottom],
-            ).createShader(full),
-        );
-        canvas.drawRect(
-          full,
-          Paint()
-            ..shader = RadialGradient(
-              center: const Alignment(0, -0.16),
-              radius: 0.55,
-              colors: [
-                violet.withValues(alpha: 0.38),
-                violet.withValues(alpha: 0),
-              ],
-            ).createShader(full),
-        );
-      } else {
-        canvas.drawRect(
-          full,
-          Paint()
-            ..shader = const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [violet, indigo],
-            ).createShader(full),
-        );
-        canvas.drawRect(
-          full,
-          Paint()
-            ..shader = RadialGradient(
-              center: const Alignment(-0.5, -0.7),
-              radius: 0.9,
-              colors: [
-                Colors.white.withValues(alpha: 0.28),
-                Colors.white.withValues(alpha: 0),
-              ],
-              stops: const [0, 0.6],
-            ).createShader(full),
-        );
-      }
+      canvas.drawRect(
+        full,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [bgTop, bgBottom],
+          ).createShader(full),
+      );
+      canvas.drawRect(
+        full,
+        Paint()
+          ..shader = RadialGradient(
+            radius: 0.5,
+            colors: [glow.withValues(alpha: 0.22), glow.withValues(alpha: 0)],
+          ).createShader(full),
+      );
       canvas.restore();
-      if (dark) {
-        canvas.drawRRect(
-          tile.deflate(5),
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 10
-            ..color = Colors.white.withValues(alpha: 0.14),
-        );
-      }
+      canvas.drawRRect(
+        tile.deflate(4),
+        _stroke(8)..color = Colors.white.withValues(alpha: 0.10),
+      );
     }
 
-    final house = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = _stroke
-      ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round;
-    final Paint line1;
-    final Paint line2;
+    final clip = clipPath();
+    final arcs = arcsPath();
     if (glyphColor != null) {
-      house.color = glyphColor!;
-      line1 = Paint()..color = glyphColor!;
-      line2 = Paint()..color = glyphColor!.withValues(alpha: 0.6);
-    } else if (dark) {
-      house.shader = const LinearGradient(
-        begin: Alignment(-0.6, -0.6),
-        end: Alignment(0.6, 0.7),
-        colors: [glyphDarkA, glyphDarkB],
-      ).createShader(full);
-      line1 = Paint()..color = cyan;
-      line2 = Paint()..color = glyphDarkA;
+      canvas.drawPath(arcs, _stroke(_arcWidth)..color = glyphColor!);
+      canvas.drawPath(clip, _stroke(_wire)..color = glyphColor!);
     } else {
-      house.color = Colors.white;
-      line1 = Paint()..color = cyan;
-      line2 = Paint()..color = Colors.white;
+      canvas.drawPath(
+        arcs,
+        _stroke(_arcWidth)
+          ..shader = ui.Gradient.linear(
+            const Offset(0.2 * _canvas, 0.2 * _canvas),
+            const Offset(0.8 * _canvas, 0.5 * _canvas),
+            const [waveA, waveB],
+          ),
+      );
+      canvas.drawPath(clip, _stroke(_outline)..color = edge);
+      canvas.drawPath(
+        clip,
+        _stroke(_wire)
+          ..shader = ui.Gradient.linear(
+            const Offset(0.3 * _canvas, 0.42 * _canvas),
+            const Offset(0.7 * _canvas, 0.82 * _canvas),
+            metal,
+            metalStops,
+          ),
+      );
+      canvas.drawPath(
+        clip.shift(const Offset(-8, -6)),
+        _stroke(_highlight)..color = Colors.white.withValues(alpha: 0.85),
+      );
     }
-    canvas.drawPath(housePath(), house);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(_line1, const Radius.circular(24)),
-      line1,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(_line2, const Radius.circular(24)),
-      line2,
-    );
     canvas.restore();
   }
 

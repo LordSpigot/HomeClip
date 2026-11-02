@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -38,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   ClipKind? _filter;
   String _query = '';
   bool _addFlowOpen = false;
+  bool _dragging = false;
 
   AppController get controller => widget.controller;
   StreamSubscription<String>? _noticeSub;
@@ -48,6 +50,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _noticeSub = controller.notices.listen((message) {
       if (mounted) ClipActions.notify(context, message);
     });
+    controller.startShareInbox();
+    controller.startNotifications();
     _search.addListener(() {
       final q = _search.text.trim().toLowerCase();
       if (q != _query) setState(() => _query = q);
@@ -165,7 +169,7 @@ class _HomeScreenState extends State<HomeScreen> {
       node: _keys,
       autofocus: true,
       onKeyEvent: _onKey,
-      child: GlassBackdrop(
+      child: _dropZone(context, GlassBackdrop(
         child: Scaffold(
           backgroundColor: Colors.transparent,
           body: RefreshIndicator(
@@ -200,6 +204,49 @@ class _HomeScreenState extends State<HomeScreen> {
             label: const Text('Hinzufügen'),
           ),
         ),
+      )),
+    );
+  }
+
+  /// Windows: drop files anywhere on the window to add them.
+  Widget _dropZone(BuildContext context, Widget child) {
+    if (!Platform.isWindows) return child;
+    final theme = Theme.of(context);
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _dragging = true),
+      onDragExited: (_) => setState(() => _dragging = false),
+      onDragDone: (detail) {
+        setState(() => _dragging = false);
+        final paths = detail.files.map((f) => f.path).where((p) => p.isNotEmpty).toList();
+        if (paths.isNotEmpty) unawaited(controller.addDroppedPaths(paths));
+      },
+      child: Stack(
+        children: [
+          child,
+          if (_dragging)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  margin: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary.withValues(alpha: .12),
+                    border: Border.all(color: theme.colorScheme.primary, width: 2.5),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.file_download_rounded, size: 56, color: theme.colorScheme.primary),
+                        const SizedBox(height: 10),
+                        Text('Loslassen zum Hinzufügen', style: theme.textTheme.titleMedium),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -14,9 +14,12 @@ import '../models/clip_item.dart';
 import '../models/hlc.dart';
 import '../models/peer.dart';
 import 'battery_service.dart';
+import 'desktop_service.dart';
 import 'device_identity_service.dart';
 import 'export_service.dart';
 import 'keep_alive_service.dart';
+import 'notification_service.dart';
+import 'share_inbox_service.dart';
 import 'p2p_service.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
@@ -153,6 +156,138 @@ class AppController extends ChangeNotifier {
     await keepAlive.show(pending);
   }
 
+  // ---- Windows: notification area, close-to-tray, autostart.
+  DesktopService? desktop;
+  bool autostart = false;
+
+  /// Called from main() on Windows. [startedHidden] = autostart with
+  /// "--minimized" (only the tray symbol is visible).
+  Future<void> startDesktop({required bool startedHidden}) async {
+    if (!DesktopService.supported || desktop != null) return;
+    desktop = DesktopService(
+      onSyncRequested: syncNow,
+      onQuit: shutdown,
+    );
+    await desktop!.start(startedHidden: startedHidden);
+    autostart = await desktop!.autostartEnabled();
+    notifyListeners();
+  }
+
+  Future<void> setAutostart(bool value) async {
+    final service = desktop;
+    if (service == null) return;
+    await service.setAutostart(value);
+    autostart = await service.autostartEnabled();
+    notifyListeners();
+  }
+
+  // ---- Notifications for entries from other devices.
+  late final NotificationService notifications =
+      NotificationService(onOpen: () => unawaited(desktop?.showWindow()));
+
+  /// HomeClip is visible to the user right now (no notification needed).
+  bool get _inFront {
+    if (Platform.isWindows) return desktop?.windowActive ?? true;
+    return !_inBackground;
+  }
+
+  void _onNewRemoteItems(List<ClipItem> added) {
+    final current = settings;
+    if (current == null || !current.notifyNewItems || _inFront) return;
+    // The first sync with a new device brings its whole history: only
+    // announce entries that were created in the last few minutes.
+    final recent = DateTime.now().toUtc().subtract(const Duration(minutes: 10));
+    final fresh = added
+        .where((i) => i.originDeviceId != current.deviceId && i.createdAt.toUtc().isAfter(recent))
+        .toList();
+    if (fresh.isEmpty) return;
+    final origins = fresh.map((i) => i.originDeviceId).toSet();
+    String? from;
+    if (origins.length == 1) {
+      for (final peer in peers) {
+        if (peer.deviceId == origins.first) from = peer.name;
+      }
+    }
+    notifications.notifyNew(fresh, from: from);
+  }
+
+  Future<void> setNotifyNewItems(bool value) async {
+    if (settings == null) return;
+    settings = settings!.copyWith(notifyNewItems: value);
+    await settingsService.save(settings!);
+    p2p?.settings = settings!;
+    notifyListeners();
+    if (value) unawaited(notifications.requestPermission());
+  }
+
+  /// Prepares notifications once the home screen is visible (the
+  /// permission prompt must not appear before the UI).
+  void startNotifications() {
+    if (settings?.notifyNewItems ?? false) {
+      unawaited(notifications.requestPermission());
+    } else {
+      unawaited(notifications.initialize());
+    }
+  }
+
+  // ---- "Teilen -> HomeClip" from other apps.
+  ShareInboxService? _shareInbox;
+
+  /// Starts receiving shared content (call once the home screen is shown).
+  void startShareInbox() {
+    if (_shareInbox != null || settings == null) return;
+    if (!(Platform.isAndroid || Platform.isIOS)) return;
+    _shareInbox = ShareInboxService(onShared: importShared)..start();
+  }
+
+  /// Adds everything another app shared with HomeClip.
+  Future<void> importShared(List<SharedPayload> items, {String verb = 'geteilt'}) async {
+    var files = 0;
+    var texts = 0;
+    final skipped = <String>[];
+    for (final item in items) {
+      try {
+        if (item.isText) {
+          await addText(item.text!);
+          texts++;
+        } else {
+          await addFileFromPath(item.path!, fileName: item.name ?? 'Datei', mimeType: item.mimeType, push: false);
+          files++;
+        }
+      } catch (e) {
+        skipped.add('$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), ''));
+      }
+    }
+    if (files > 0) unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+    final parts = <String>[
+      if (files == 1) '1 Datei $verb',
+      if (files > 1) '$files Dateien $verb',
+      if (texts == 1) 'Text $verb',
+      if (texts > 1) '$texts Texte $verb',
+      if (skipped.isNotEmpty) skipped.first,
+    ];
+    if (parts.isNotEmpty) _notices.add(parts.join(' · '));
+  }
+
+  /// Windows: files dragged into the window.
+  Future<void> addDroppedPaths(List<String> paths) async {
+    final files = <SharedPayload>[];
+    var folders = 0;
+    for (final path in paths) {
+      if (await FileSystemEntity.isDirectory(path)) {
+        folders++;
+      } else {
+        files.add(SharedPayload.file(path, p.basename(path), null));
+      }
+    }
+    if (files.isNotEmpty) await importShared(files, verb: 'hinzugefügt');
+    if (folders > 0) {
+      _notices.add(folders == 1
+          ? 'Ordner werden nicht übernommen – bitte die Dateien darin ziehen.'
+          : '$folders Ordner übersprungen – bitte die Dateien darin ziehen.');
+    }
+  }
+
   // ---- Automatic photo saving.
   Future<void> _autoSaveChain = Future<void>.value();
   String? lastAutoSave;
@@ -210,6 +345,7 @@ class AppController extends ChangeNotifier {
     onStep?.call('Lade Ablage');
     await storage.initialize();
     storage.onPayloadWritten = _onPayloadWritten;
+    storage.onNewRemoteItems = _onNewRemoteItems;
     onStep?.call('Erkenne Gerätenamen');
     // Device info is cosmetic: never let a slow native call block the start.
     detectedDeviceName = await deviceIdentityService
@@ -564,6 +700,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> resumeNetworking() async {
     _inBackground = false;
+    unawaited(_shareInbox?.check());
     if (p2p != null) battery.start();
     await p2p?.refreshAfterResume();
     // iOS/Android close listening sockets of suspended apps: bring the web

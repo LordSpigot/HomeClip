@@ -9,6 +9,20 @@
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
 
+## Neu in 0.11.0 – Teilen, QR-Einrichtung, Benachrichtigungen, Infobereich, neues Logo
+
+- **„Teilen → HomeClip“:** In Galerie, Dateien, Browser usw. auf *Teilen* tippen und HomeClip wählen – Fotos, Videos, Dateien, Texte und Links landen direkt in der Ablage (mehrere auf einmal möglich).
+  - **Android:** fertig eingebaut.
+  - **iPhone (experimentell):** eigene Share-Extension. Schaltbar im Build über `ios_share_extension` (Standard: an). Die Inhalte werden übernommen, sobald HomeClip geöffnet wird. Falls der iOS-Build damit Probleme macht: Häkchen weg und neu bauen.
+- **Einrichtung per QR-Code:** Auf einem eingerichteten Gerät *Einstellungen → Neues Gerät hinzufügen* (mit Warnhinweis, weil der Code den Netzwerkschlüssel enthält). Auf dem neuen Handy *„QR-Code eines Geräts scannen“*. Windows hat keinen Scanner: *Link kopieren* und ins Schlüsselfeld einfügen – das Feld akzeptiert `homeclip://join?…`-Links und reine Schlüssel. Zusätzlich lässt sich die Webserver-Adresse als QR-Code zeigen.
+- **Benachrichtigung bei neuen Einträgen** von anderen Geräten, wenn HomeClip nicht im Vordergrund ist (mehrere werden zusammengefasst; der Verlauf beim ersten Sync mit einem neuen Gerät löst keine aus). Schalter unter *Einstellungen → Benachrichtigungen*. Am nützlichsten auf Windows; auf Handys nur, solange HomeClip im Hintergrund noch läuft (Android mit dem Bereitstellungs-Dienst, iPhone kurz nach dem Wegwechseln).
+- **Windows:**
+  - **Drag & Drop:** Dateien ins Fenster ziehen (Ordner werden übersprungen).
+  - **Infobereich (neben der Uhr):** „X“ blendet das Fenster nur aus, HomeClip synchronisiert weiter. Linksklick aufs Symbol öffnet, Rechtsklick: *Öffnen / Jetzt synchronisieren / Beenden*.
+  - **„Mit Windows starten“** (Einstellungen → Windows, Standard aus): startet unsichtbar im Infobereich. Die Deinstallation entfernt den Autostart wieder.
+- **Neues Logo:** Metall-Büroklammer als Punkt eines WLAN-Symbols auf fast schwarzer (OLED-)Kachel – gleich in hellem und dunklem Modus, auch App-Symbol, Startbild, Browser-Favicon und Benachrichtigungs-Symbol (Android).
+- Neue Plugins: `desktop_drop 0.7.0`, `window_manager 0.5.0`, `tray_manager 0.5.3`, `flutter_local_notifications 22.3.3` (Android: Core-Library-Desugaring, spielt `tool/patch_platforms.py` ein), `qr_flutter 4.1.0`, `mobile_scanner 7.5.0` (Kamera-Text für iOS wird eingetragen), `path_provider_foundation 2.6.0`.
+
 ## Neu in 0.10.0 – Speichern beim ersten Empfänger, Mehrfachauswahl
 
 - **Nur das erste Empfänger-Gerät speichert:** Öffnest du HomeClip auf einem Gerät, lädt es neue Dateien (bis zur eingestellten Größengrenze) und speichert sie automatisch – aber nur, wenn noch kein anderes Gerät das getan hat. Das wird an alle Geräte weitergegeben („gespeichert auf Windows-PC“ in der Liste); die anderen speichern dann nicht mehr. Der Absender zählt nie als Empfänger.
