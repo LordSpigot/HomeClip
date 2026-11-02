@@ -24,6 +24,11 @@ on:
         options:
           - server
           - github
+      ios_share_extension:
+        description: 'iPhone: „Teilen → HomeClip“-Erweiterung einbauen (experimentell; abschalten, falls das Signieren mit Sideloadly/AltStore scheitert)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -126,6 +131,9 @@ jobs:
           grep -rq 'homeclip/battery' .ci-android/android/app/src/main/kotlin
           grep -rq 'homeclip/keepalive' .ci-android/android/app/src/main/kotlin
           grep -q 'HomeClipKeepAliveService' .ci-android/android/app/src/main/AndroidManifest.xml
+          grep -rq 'homeclip/share' .ci-android/android/app/src/main/kotlin
+          grep -q 'android.intent.action.SEND_MULTIPLE' .ci-android/android/app/src/main/AndroidManifest.xml
+          grep -q 'isCoreLibraryDesugaringEnabled = true' .ci-android/android/app/build.gradle.kts
 
       - name: Dry-run Windows patching
         shell: bash
@@ -135,6 +143,8 @@ jobs:
           grep -q 'window.Create(L"HomeClip"' .ci-windows/windows/runner/main.cpp
           grep -q 'HomeClip.SingleInstance' .ci-windows/windows/runner/main.cpp
           grep -q 'WM_GETMINMAXINFO' .ci-windows/windows/runner/flutter_window.cpp
+          grep -q -- '--minimized' .ci-windows/windows/runner/flutter_window.cpp
+          grep -q 'IsWindowVisible' .ci-windows/windows/runner/main.cpp
 
       - name: Dry-run iOS plist patching without a macOS runner
         shell: bash
@@ -156,6 +166,7 @@ jobs:
           assert data.get('UIFileSharingEnabled') is True
           assert data.get('NSLocalNetworkUsageDescription')
           assert '_homeclip._tcp' in data.get('NSBonjourServices', [])
+          assert data.get('NSCameraUsageDescription')
           print('iOS declarations verified.')
           PY
 
@@ -213,6 +224,7 @@ jobs:
         run: |
           rm -rf generated/lib generated/test
           cp -R lib generated/lib
+          cp -R assets generated/assets
           cp -R test generated/test
           cp pubspec.yaml generated/pubspec.yaml
           cp analysis_options.yaml generated/analysis_options.yaml
@@ -359,6 +371,7 @@ jobs:
           Remove-Item -Recurse -Force "generated\lib"
           if (Test-Path "generated\test") { Remove-Item -Recurse -Force "generated\test" }
           Copy-Item -Recurse -Force "lib" "generated\lib"
+          Copy-Item -Recurse -Force "assets" "generated\assets"
           Copy-Item -Recurse -Force "test" "generated\test"
           Copy-Item -Force "pubspec.yaml" "generated\pubspec.yaml"
           Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
@@ -484,6 +497,7 @@ jobs:
           Remove-Item -Recurse -Force "generated\lib"
           if (Test-Path "generated\test") { Remove-Item -Recurse -Force "generated\test" }
           Copy-Item -Recurse -Force "lib" "generated\lib"
+          Copy-Item -Recurse -Force "assets" "generated\assets"
           Copy-Item -Force "pubspec.yaml" "generated\pubspec.yaml"
           Copy-Item -Force "analysis_options.yaml" "generated\analysis_options.yaml"
 
@@ -589,6 +603,7 @@ jobs:
         run: |
           rm -rf generated/lib generated/test
           cp -R lib generated/lib
+          cp -R assets generated/assets
           cp -R test generated/test
           cp pubspec.yaml generated/pubspec.yaml
           cp analysis_options.yaml generated/analysis_options.yaml
@@ -623,6 +638,16 @@ jobs:
       - name: Configure iOS release
         working-directory: generated
         run: flutter build ios --release --no-codesign --config-only
+
+      # Experimental: Share Extension ("Teilen -> HomeClip"). Uses the
+      # xcodeproj gem that ships with CocoaPods on the macOS runner.
+      - name: Add iOS Share Extension (experimental)
+        if: ${{ inputs.ios_share_extension }}
+        shell: bash
+        run: |
+          export APP_BUILD=$(sed -n 's/^version: *[0-9.]*+\([0-9]*\).*/\1/p' pubspec.yaml)
+          gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj --no-document
+          ruby tool/ios_share_extension/add_share_extension.rb generated/ios
 
       - name: Build unsigned iOS archive
         working-directory: generated/ios
