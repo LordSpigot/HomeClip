@@ -647,25 +647,62 @@ jobs:
         run: |
           export APP_BUILD=$(sed -n 's/^version: *[0-9.]*+\([0-9]*\).*/\1/p' pubspec.yaml)
           gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj --no-document
+          # Backup without the extension: the build falls back to it if the
+          # experimental extension breaks the archive.
+          cp -R generated/ios/Runner.xcodeproj "$RUNNER_TEMP/Runner.xcodeproj.noext"
           ruby tool/ios_share_extension/add_share_extension.rb generated/ios
 
       - name: Build unsigned iOS archive
         working-directory: generated/ios
         shell: bash
         run: |
-          xcrun xcodebuild \
-            -workspace Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            -archivePath "$GITHUB_WORKSPACE/generated/build/ios/archive/Runner" \
-            archive
+          set +e
+          build() {
+            xcrun xcodebuild \
+              -workspace Runner.xcworkspace \
+              -scheme Runner \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_IDENTITY="" \
+              DEVELOPMENT_TEAM="" \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              -archivePath "$GITHUB_WORKSPACE/generated/build/ios/archive/Runner" \
+              archive > "$1" 2>&1
+          }
+          # xcodebuild prints ~100k lines (environment dumps); keep them in a
+          # file and show only the errors, so the real cause is visible.
+          show_errors() {
+            echo "::group::Fehler aus $1"
+            grep -n -E "error:|ARCHIVE FAILED|BUILD FAILED|Command .* failed|cycle" "$1" | grep -v "export " | tail -80
+            echo "--- Ende des Logs ---"
+            grep -v "^    export " "$1" | tail -80
+            echo "::endgroup::"
+            grep -E "error:" "$1" | grep -v "export " | sort -u | head -15 | sed 's/^/::error::/'
+          }
+          build "$RUNNER_TEMP/xcodebuild.log"; rc=$?
+          if [ $rc -ne 0 ]; then
+            show_errors "$RUNNER_TEMP/xcodebuild.log"
+            if [ -d "$RUNNER_TEMP/Runner.xcodeproj.noext" ]; then
+              echo "::warning::iOS Share Extension verhindert den Build - baue ohne Teilen-Erweiterung neu"
+              rm -rf Runner.xcodeproj "$GITHUB_WORKSPACE/generated/build/ios/archive"
+              cp -R "$RUNNER_TEMP/Runner.xcodeproj.noext" Runner.xcodeproj
+              build "$RUNNER_TEMP/xcodebuild-ohne-erweiterung.log"; rc=$?
+              [ $rc -ne 0 ] && show_errors "$RUNNER_TEMP/xcodebuild-ohne-erweiterung.log"
+            fi
+          fi
+          exit $rc
+
+      - name: Upload iOS build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: homeclip-ios-build-logs
+          path: ${{ runner.temp }}/xcodebuild*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Verify built app permissions
         shell: bash
