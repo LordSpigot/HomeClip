@@ -21,6 +21,10 @@ class StorageService {
   // sort (and re-parse every HLC stamp) on every single widget rebuild.
   List<ClipItem>? _visibleCache;
 
+  // Full sync happens periodically; serialize unchanged metadata just once
+  // per mutation instead of allocating new maps for every peer every 20 s.
+  List<Map<String, dynamic>>? _networkCache;
+
   // Index writes are serialized and coalesced: concurrent merges, downloads
   // and local edits used to write the same .tmp file in parallel, which on
   // Windows fails with "file in use" and can leave a broken index.
@@ -105,6 +109,11 @@ class StorageService {
   }
 
   List<ClipItem> get allItems => _items.values.toList(growable: false);
+
+  List<Map<String, dynamic>> get networkSnapshot =>
+      _networkCache ??= List<Map<String, dynamic>>.unmodifiable(
+        _items.values.map((item) => item.toNetworkJson()),
+      );
 
   ClipItem? byId(String id) => _items[id];
 
@@ -289,6 +298,7 @@ class StorageService {
 
   Future<void> _saveIndex() {
     _visibleCache = null;
+    _networkCache = null;
     if (_indexFile == null) return Future<void>.value();
     final running = _saveRunning;
     if (running != null) {

@@ -5,9 +5,19 @@
   </picture>
 </p>
 
-# HomeClip v0.10.0 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.11.1 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.11.1 – Verbindungen selbst reparieren, zuverlässigerer Datei-Push
+
+- **Kein Neustart bei verpasster Geräteerkennung:** Der Netzwerk-Wartungszyklus repariert fehlende DNS-SD/Bonjour-Registrierungen und startet die Suche bei Bedarf erneut. Auch bereits bekannte Dienste werden wiederholt angesprochen, wenn der erste Verbindungsaufbau fehlgeschlagen ist.
+- **Wi-Fi-Wechsel und App-Fortsetzen:** Geänderte lokale IP-Adressen lösen eine erneute Registrierung aus; nach dem Fortsetzen einer App wird eine defekte Entdeckung automatisch neu geöffnet.
+- **Dateien wirklich aktiv anbieten:** Auch wenn das Zielgerät den Dateieintrag noch gar nicht kennt, bietet HomeClip vollständige Dateien jetzt direkt an. Das hilft insbesondere bei später startenden Geräten und eingeschränkter Erreichbarkeit von Mobilgeräten.
+- **Sync-Leistung:** Bis zu drei Geräte werden parallel synchronisiert, ohne dass ein offline stehendes Gerät die übrigen aufhält. Bereits bekannte und erreichbare Geräte erhalten nicht mehr bei jedem Wartungsintervall einen unnötigen Handshake. Unveränderte Sync-Metadaten werden wiederverwendet.
+- **Diagnose:** „Verbindung reparieren“ initialisiert DNS-SD neu, ohne die gespeicherten Clips oder den Netzwerkschlüssel anzufassen. Letzte erfolgreiche Synchronisation und Anzahl automatischer Reparaturen erscheinen im Diagnose-Status.
+- **Verträglichkeit:** Verschlüsselung und Protokollversion 4 bleiben unverändert. Für optimalen Datei-Push sollten alle Geräte auf 0.11.1 aktualisiert werden.
+- **Wichtig:** iOS darf eine vollständig suspendierte App weiterhin nicht dauerhaft im Hintergrund betreiben; außerdem müssen beide Geräte die lokale Netzwerkberechtigung und gegenseitige LAN-Erreichbarkeit besitzen.
 
 ## Neu in 0.11.0 – Teilen, QR-Einrichtung, Benachrichtigungen, Infobereich, neues Logo
 

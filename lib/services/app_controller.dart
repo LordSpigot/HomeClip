@@ -447,6 +447,14 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<String> repairNetworking() async {
+    if (p2p == null) await startNetworkingAfterUi();
+    if (p2p == null) {
+      throw StateError(lastError ?? 'HomeClip-Netzwerk konnte nicht gestartet werden.');
+    }
+    return p2p!.repairConnections();
+  }
+
   Future<String> connectManual(String address) async {
     if (p2p == null) {
       await startNetworkingAfterUi();
@@ -701,6 +709,9 @@ class AppController extends ChangeNotifier {
   Future<void> resumeNetworking() async {
     _inBackground = false;
     unawaited(_shareInbox?.check());
+    // A transient startup failure (port/network/privacy) must be recoverable
+    // just by reopening the app, without killing its process.
+    if (p2p == null && settings != null) await startNetworkingAfterUi();
     if (p2p != null) battery.start();
     await p2p?.refreshAfterResume();
     // iOS/Android close listening sockets of suspended apps: bring the web

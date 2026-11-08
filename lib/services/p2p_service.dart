@@ -48,6 +48,9 @@ class P2PService {
   /// Safety-net interval for a full metadata sync while in the foreground.
   /// Changes are pushed immediately via 'poke'; this only catches misses.
   static const maintenanceInterval = Duration(seconds: 20);
+  static const discoveryRecycleInterval = Duration(minutes: 5);
+  static const addressCheckInterval = Duration(minutes: 1);
+  static const maxConcurrentSyncs = 3;
 
   /// Updated by AppController whenever the user changes a setting, so the
   /// auto-download limit and device name apply immediately (in 0.7.1 they
@@ -65,6 +68,16 @@ class P2PService {
   Timer? _maintenanceTimer;
   Timer? _pushRetry;
   Future<void>? _startFuture;
+  Future<void>? _nsdStartFuture;
+  Future<void>? _nsdRecycleFuture;
+  // Serialize native register/discover/unregister operations. They are not
+  // reentrant on every platform, particularly around Wi-Fi changes on iOS.
+  Future<void> _nsdQueue = Future<void>.value();
+  bool _maintenanceRunning = false;
+  DateTime? _lastDiscoveryStarted;
+  DateTime? _lastAddressCheck;
+  DateTime? lastSuccessfulSync;
+  int automaticRecoveryCount = 0;
 
   bool _started = false;
   bool _syncing = false;
@@ -121,7 +134,13 @@ class P2PService {
       if (discoveryError != null) 'Suche: $discoveryError',
     ];
     final suffix = errors.isEmpty ? '' : ' · ${errors.join(' · ')}';
-    return '$registrationState · $discoveryState · Dienste gefunden '
+    final recovered = automaticRecoveryCount == 0
+        ? ''
+        : ' · Automatische Reparaturen $automaticRecoveryCount';
+    final lastSync = lastSuccessfulSync == null
+        ? 'noch nie'
+        : lastSuccessfulSync!.toLocal().toString().substring(0, 19);
+    return '$registrationState · $discoveryState · Letzter Sync $lastSync$recovered · Dienste gefunden '
         '$servicesFound / verloren $servicesLost / ignoriert $servicesIgnored '
         '· Handshakes $handshakeSucceeded erfolgreich / $handshakeFailed fehlgeschlagen '
         '· Sync $syncSucceeded erfolgreich / $syncFailed fehlgeschlagen$suffix';
@@ -161,10 +180,8 @@ class P2PService {
       // DNS-SD/Bonjour is started only after the Flutter UI is visible. On
       // iOS this is the user-visible Local Network permission trigger.
       await _ensureNsdStarted();
-      unawaited(_refreshManualTargets());
-      unawaited(syncNow());
-
       _startMaintenance();
+      unawaited(_maintenanceTick());
     } on SocketException catch (e) {
       await _cleanup();
       _startFuture = null;
@@ -196,11 +213,52 @@ class P2PService {
 
   void _startMaintenance() {
     _maintenanceTimer?.cancel();
-    _maintenanceTimer = Timer.periodic(maintenanceInterval, (_) {
-      if (_paused) return;
-      unawaited(_refreshManualTargets());
-      unawaited(syncNow());
-    });
+    _maintenanceTimer = Timer.periodic(
+      maintenanceInterval,
+      (_) => unawaited(_maintenanceTick()),
+    );
+  }
+
+  /// Repairs discovery and reconnects automatically, even when there are no
+  /// peers yet. Previous versions only called syncNow() here; with zero peers
+  /// that was a no-op, so a missed Bonjour event required restarting the app.
+  Future<void> _maintenanceTick() async {
+    if (!_started || _paused || _stopping || _maintenanceRunning) return;
+    _maintenanceRunning = true;
+    try {
+      await _ensureServer();
+      final now = DateTime.now();
+      if (_lastAddressCheck == null ||
+          now.difference(_lastAddressCheck!) >= addressCheckInterval) {
+        _lastAddressCheck = now;
+        if (await _loadLocalAddresses()) {
+          // Wi-Fi changes invalidate the native DNS-SD registration on some
+          // iOS/Windows versions; reopen it on the new interface.
+          await _recycleNsd();
+        }
+      }
+      await _ensureNsdStarted();
+      final discovery = _discovery;
+      if (discovery != null) {
+        // A service can remain in the discovery snapshot without emitting
+        // another `found` event after its first handshake failed.
+        for (final service in discovery.services.toList()) {
+          unawaited(_handleFoundService(service));
+        }
+        if (_peers.isEmpty &&
+            _lastDiscoveryStarted != null &&
+            now.difference(_lastDiscoveryStarted!) >= discoveryRecycleInterval) {
+          await _recycleNsd();
+        }
+      }
+      await _refreshManualTargets();
+      await syncNow();
+    } catch (e) {
+      discoveryError = 'Netzwerk-Wiederherstellung: $e';
+      onChanged();
+    } finally {
+      _maintenanceRunning = false;
+    }
   }
 
   /// Rebinds TCP 45873 if the OS closed the listening socket (iOS/Android
@@ -238,8 +296,23 @@ class P2PService {
     _maintenanceTimer = null;
   }
 
-  Future<void> _ensureNsdStarted() async {
-    if (_stopping) return;
+  Future<void> _enqueueNsd(Future<void> Function() action) {
+    final pending = _nsdQueue.then((_) => action());
+    // Keep the queue usable even if an unexpected native plugin error occurs;
+    // individual callers still receive the real error from `pending`.
+    _nsdQueue = pending.then<void>((_) {}, onError: (Object _) {});
+    return pending;
+  }
+
+  Future<void> _ensureNsdStarted() {
+    if (_stopping) return Future<void>.value();
+    return _nsdStartFuture ??= _enqueueNsd(_startNsdInternal).whenComplete(() {
+      _nsdStartFuture = null;
+    });
+  }
+
+  Future<void> _startNsdInternal() async {
+    if (_stopping || (_registration != null && _discovery != null)) return;
 
     if (_registration == null) {
       try {
@@ -268,6 +341,7 @@ class P2PService {
         ).timeout(const Duration(seconds: 8));
         discovery.addServiceListener(_onServiceEvent);
         _discovery = discovery;
+        _lastDiscoveryStarted = DateTime.now();
         discoveryError = null;
 
         for (final service in discovery.services) {
@@ -285,6 +359,41 @@ class P2PService {
     onChanged();
   }
 
+  /// Restart only the native service discovery (no TCP or storage restart).
+  /// A broken Bonjour session must never force the user to restart HomeClip.
+  Future<void> _recycleNsd() {
+    if (_stopping) return Future<void>.value();
+    return _nsdRecycleFuture ??= _enqueueNsd(_recycleNsdInternal)
+        .whenComplete(() => _nsdRecycleFuture = null);
+  }
+
+  Future<void> _recycleNsdInternal() async {
+    if (_stopping) return;
+    try {
+      final oldDiscovery = _discovery;
+      _discovery = null;
+      if (oldDiscovery != null) {
+        try {
+          await stopDiscovery(oldDiscovery).timeout(const Duration(seconds: 4));
+        } catch (_) {}
+      }
+      final oldRegistration = _registration;
+      _registration = null;
+      if (oldRegistration != null) {
+        try {
+          await unregister(oldRegistration).timeout(const Duration(seconds: 4));
+        } catch (_) {}
+      }
+      _lastServiceAttempt.clear();
+      _serviceToDevice.clear();
+      _lastDiscoveryStarted = DateTime.now();
+      automaticRecoveryCount++;
+      await _startNsdInternal();
+    } finally {
+      onChanged();
+    }
+  }
+
   void _onServiceEvent(Service service, ServiceStatus serviceStatus) {
     if (_stopping) return;
     if (serviceStatus == ServiceStatus.found) {
@@ -294,10 +403,12 @@ class P2PService {
       servicesLost++;
       final name = service.name;
       if (name != null) {
+        _lastServiceAttempt.removeWhere((key, _) => key.startsWith('$name|'));
         final deviceId = _serviceToDevice.remove(name);
         if (deviceId != null) {
-          _peers.remove(deviceId);
-          _updateStatus();
+          // An IP-based/manual connection may still be alive. Let the next
+          // sync establish whether it really disappeared.
+          unawaited(syncNow());
         }
       }
       onChanged();
@@ -305,6 +416,7 @@ class P2PService {
   }
 
   Future<void> _handleFoundService(Service service) async {
+    if (_stopping || _paused) return;
     final String? name = service.name;
     // Prefer a resolved private IPv4 address over the mDNS host name: '.local'
     // names resolve slowly or not at all on many Windows and Android setups,
@@ -317,7 +429,7 @@ class P2PService {
     final int? port = service.port;
     if (name == null ||
         !name.startsWith(_roomPrefix) ||
-        name.startsWith(_serviceName) ||
+        name == _serviceName ||
         host == null ||
         host.isEmpty ||
         port == null ||
@@ -328,10 +440,19 @@ class P2PService {
       return;
     }
 
+    // A peer may already be known from an incoming TCP connection even
+    // before its service name is mapped. Avoid needless extra handshakes.
+    if (_peers.values.any((peer) => peer.host == host && peer.port == port)) {
+      return;
+    }
+
     final now = DateTime.now();
-    final last = _lastServiceAttempt[name];
+    // Include the resolved address: the first callback can contain a stale
+    // .local hostname, followed immediately by a usable IPv4 resolution.
+    final attemptKey = '$name|$host:$port';
+    final last = _lastServiceAttempt[attemptKey];
     if (last != null && now.difference(last).inSeconds < 5) return;
-    _lastServiceAttempt[name] = now;
+    _lastServiceAttempt[attemptKey] = now;
 
     try {
       final result = await _connectHost(
@@ -341,7 +462,6 @@ class P2PService {
         connectTimeout: const Duration(seconds: 3),
         requestTimeout: const Duration(seconds: 4),
         syncAfterConnect: true,
-        quiet: true,
       );
       if (result.deviceId != null) {
         _serviceToDevice[name] = result.deviceId!;
@@ -352,7 +472,7 @@ class P2PService {
     }
   }
 
-  Future<void> _loadLocalAddresses() async {
+  Future<bool> _loadLocalAddresses() async {
     final addresses = <String>{};
     try {
       final interfaces = await NetworkInterface.list(
@@ -381,8 +501,11 @@ class P2PService {
       } catch (_) {}
     }
 
-    localAddresses = addresses.toList(growable: false)..sort();
+    final updated = addresses.toList(growable: false)..sort();
+    if (updated.join(',') == localAddresses.join(',')) return false;
+    localAddresses = updated;
     onChanged();
+    return true;
   }
 
   static bool _isPrivateIPv4(String address) {
@@ -403,9 +526,9 @@ class P2PService {
       await _ensureNsdStarted();
       final discovery = _discovery;
       if (discovery != null) {
-        for (final service in discovery.services) {
-          await _handleFoundService(service);
-        }
+        await Future.wait(
+          discovery.services.toList().map(_handleFoundService),
+        );
         await Future<void>.delayed(const Duration(milliseconds: 600));
       }
       _updateStatus();
@@ -430,12 +553,34 @@ class P2PService {
     if (_maintenanceTimer == null) _startMaintenance();
     await _ensureServer();
     if (wasPaused) {
-      // Addresses may have changed (other Wi-Fi, DHCP renewal).
-      await _loadLocalAddresses();
+      // A suspended app may miss Bonjour events or a Wi-Fi change.
+      final changed = await _loadLocalAddresses();
+      if (changed || _peers.isEmpty) await _recycleNsd();
     }
     await _ensureNsdStarted();
-    unawaited(_refreshManualTargets());
-    unawaited(syncNow());
+    unawaited(_maintenanceTick());
+  }
+
+  /// User-initiated one-tap recovery for stalled discovery/network sessions.
+  /// Existing clips and pairing keys are deliberately untouched.
+  Future<String> repairConnections() async {
+    if (!_started || _stopping) {
+      throw StateError('HomeClip-Netzwerk ist nicht gestartet.');
+    }
+    await _ensureServer();
+    await _loadLocalAddresses();
+    await _recycleNsd();
+    await _refreshManualTargets();
+    final discovery = _discovery;
+    if (discovery != null) {
+      await Future.wait(discovery.services.toList().map(_handleFoundService));
+    }
+    await syncNow();
+    _updateStatus();
+    onChanged();
+    return _peers.isEmpty
+        ? 'Netzwerk neu initialisiert. Noch kein anderes HomeClip-Gerät erreichbar.'
+        : 'Netzwerk repariert: ${_peers.length} Gerät(e) erreichbar.';
   }
 
   Future<String> connectDirect(String input) async {
@@ -457,7 +602,6 @@ class P2PService {
       connectTimeout: const Duration(seconds: 4),
       requestTimeout: const Duration(seconds: 6),
       syncAfterConnect: true,
-      quiet: false,
     );
     return result.message;
   }
@@ -469,9 +613,9 @@ class P2PService {
     required Duration connectTimeout,
     required Duration requestTimeout,
     required bool syncAfterConnect,
-    required bool quiet,
   }) async {
     final target = '$host:$port';
+    if (_stopping) throw StateError('Netzwerk wird beendet.');
     if (!_connecting.add(target)) {
       return _ConnectResult('Verbindung zu $target läuft bereits.', null);
     }
@@ -511,6 +655,7 @@ class P2PService {
       if (remoteId == settings.deviceId) {
         throw StateError('Das ist dieses Gerät selbst.');
       }
+      if (_stopping) throw StateError('Netzwerk wird beendet.');
 
       _peers[remoteId] = PeerEndpoint(
         deviceId: remoteId,
@@ -522,7 +667,7 @@ class P2PService {
       _failedConnections.remove(remoteId);
       handshakeSucceeded++;
       if (remember && _isPrivateIPv4(host)) _manualTargets.add('$host:$port');
-      if (!quiet) status = 'Verbunden mit $remoteName';
+      _updateStatus();
       onChanged();
       if (syncAfterConnect) unawaited(syncNow());
       return _ConnectResult('Verbunden mit $remoteName ($target)', remoteId);
@@ -546,11 +691,14 @@ class P2PService {
 
   Future<void> _refreshManualTargets() async {
     final targets = _manualTargets.toList(growable: false);
-    for (final target in targets) {
+    await Future.wait(targets.map((target) async {
+      if (_stopping || _paused) return;
       final pieces = target.split(':');
-      if (pieces.isEmpty || !_isPrivateIPv4(pieces.first)) continue;
+      if (pieces.isEmpty || !_isPrivateIPv4(pieces.first)) return;
       final port = pieces.length > 1 ? int.tryParse(pieces[1]) : fixedPort;
-      if (port == null) continue;
+      if (port == null || port < 1 || port > 65535) return;
+      if (_peers.values.any((peer) =>
+          peer.host == pieces.first && peer.port == port)) return;
       try {
         await _connectHost(
           host: pieces.first,
@@ -559,12 +707,11 @@ class P2PService {
           connectTimeout: const Duration(seconds: 2),
           requestTimeout: const Duration(seconds: 3),
           syncAfterConnect: false,
-          quiet: true,
-        );
+          );
       } catch (_) {
         // Offline peers remain remembered for the next foreground/retry cycle.
       }
-    }
+    }));
   }
 
   /// Called after every local change (text, photo, file, delete).
@@ -601,7 +748,7 @@ class P2PService {
   Future<void> syncNow() async {
     // A run without known peers does no network work and must not flash the
     // sync indicator or rebuild the app twice just to iterate an empty list.
-    if (!_started || _peers.isEmpty) return;
+    if (!_started || _paused || _stopping || _peers.isEmpty) return;
     if (_syncing) {
       // Remember the request instead of dropping it: a change that arrives
       // while a run is in progress is synced right after it.
@@ -612,22 +759,34 @@ class P2PService {
     _resyncRequested = false;
     onChanged();
     try {
-      for (final peer in peers) {
-        try {
-          await _syncPeer(peer).timeout(const Duration(seconds: 12));
-          _failedConnections.remove(peer.deviceId);
-          syncSucceeded++;
-        } catch (_) {
-          syncFailed++;
-          final failures = (_failedConnections[peer.deviceId] ?? 0) + 1;
-          _failedConnections[peer.deviceId] = failures;
-          if (failures >= 3) {
-            _peers.remove(peer.deviceId);
-            _updateStatus();
-            onChanged();
+      final snapshot = peers;
+      var next = 0;
+      Future<void> worker() async {
+        while (next < snapshot.length && !_stopping && !_paused) {
+          final peer = snapshot[next++];
+          try {
+            await _syncPeer(peer).timeout(const Duration(seconds: 12));
+            _failedConnections.remove(peer.deviceId);
+            syncSucceeded++;
+            lastSuccessfulSync = DateTime.now();
+          } catch (_) {
+            syncFailed++;
+            final failures = (_failedConnections[peer.deviceId] ?? 0) + 1;
+            _failedConnections[peer.deviceId] = failures;
+            if (failures >= 3) {
+              _peers.remove(peer.deviceId);
+              _updateStatus();
+              onChanged();
+            }
           }
         }
       }
+      await Future.wait(List.generate(
+        snapshot.length < maxConcurrentSyncs
+            ? snapshot.length
+            : maxConcurrentSyncs,
+        (_) => worker(),
+      ));
     } finally {
       _syncing = false;
       onChanged();
@@ -647,11 +806,13 @@ class P2PService {
         'name': settings.deviceName,
         'port': fixedPort,
         ..._batteryField(),
-        'items': storage.allItems.map((item) => item.toNetworkJson()).toList(),
+        'items': storage.networkSnapshot,
       },
       requestTimeout: const Duration(seconds: 10),
     );
-    if (response['t'] != 'sync') return;
+    if (response['t'] != 'sync') {
+      throw StateError('Ungültige Sync-Antwort von ${peer.name}');
+    }
     _noteBattery(peer.deviceId, response['battery']);
     final entries = response['items'] as List<dynamic>? ?? const [];
     final result = await _mergeRemoteEntries(entries);
@@ -698,25 +859,30 @@ class P2PService {
       }
     }
     // Files we have but the other device reported as missing: offer them.
-    final offers = <String>[];
-    for (final remote in remoteItems) {
-      if (remote.isDeleted || remote.isText || hasPayload[remote.id] == true) {
-        continue;
-      }
-      final local = storage.byId(remote.id);
-      if (local != null &&
-          !local.isDeleted &&
-          !local.isText &&
-          local.hasLocalPayload) {
-        offers.add(remote.id);
-      }
-    }
+    // Include locally present files that the remote side has never heard
+    // about. The old logic only offered files in remoteItems, so a newly
+    // added file was never proactively pushed to a completely empty peer.
+    final offers = payloadOffersForRemote(storage.allItems, hasPayload);
     return _MergeResult(
       changed: changed.isNotEmpty,
       downloads: downloads,
       offers: offers,
     );
   }
+
+  /// Pure selection logic kept separate for regression testing. The
+  /// receiver can still decline uploads that exceed its own limit.
+  static List<String> payloadOffersForRemote(
+    Iterable<ClipItem> localItems,
+    Map<String, bool> remotePayloads,
+  ) => [
+    for (final local in localItems)
+      if (!local.isDeleted &&
+          !local.isText &&
+          local.hasLocalPayload &&
+          remotePayloads[local.id] != true)
+        local.id,
+  ];
 
   Future<void> _autoDownload(List<String> ids, PeerEndpoint peer) async {
     for (final id in ids) {
@@ -1011,9 +1177,7 @@ class P2PService {
           await writer.send({
             't': 'sync',
             ..._batteryField(),
-            'items': storage.allItems
-                .map((item) => item.toNetworkJson())
-                .toList(),
+            'items': storage.networkSnapshot,
           });
           // The reply already carries our complete state to the requester.
           // 0.6 answered every inbound sync with a sync of its own, so two
@@ -1210,9 +1374,14 @@ class P2PService {
     _maintenanceTimer?.cancel();
     _maintenanceTimer = null;
     _pushRetry?.cancel();
+    await _nsdQueue;
     await _cleanup();
     _peers.clear();
     _serviceToDevice.clear();
+    _lastServiceAttempt.clear();
+    _lastDiscoveryStarted = null;
+    _lastAddressCheck = null;
+    _maintenanceRunning = false;
     _connecting.clear();
     _failedConnections.clear();
     _paused = false;
@@ -1248,6 +1417,7 @@ class P2PService {
       await _server?.close().timeout(const Duration(seconds: 2));
     } catch (_) {}
     _server = null;
+    _serverClosed = false;
   }
 }
 

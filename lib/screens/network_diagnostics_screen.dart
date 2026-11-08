@@ -45,6 +45,22 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
     }
   }
 
+  Future<void> _repair() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _result = 'Verbinde lokale Netzwerkdienste neu …';
+    });
+    try {
+      final result = await widget.controller.repairNetworking();
+      if (mounted) setState(() => _result = result);
+    } catch (e) {
+      if (mounted) setState(() => _result = 'Fehler: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _doConnect() async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -160,6 +176,12 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                                     ? 'Lokales Netzwerk & DNS-SD prüfen'
                                     : 'HomeClip-Dienste prüfen',
                               ),
+                            ),
+                            const SizedBox(height: 10),
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _repair,
+                              icon: const Icon(Icons.healing_rounded),
+                              label: const Text('Verbindung reparieren'),
                             ),
                             if (Platform.isIOS) ...[
                               const SizedBox(height: 10),
