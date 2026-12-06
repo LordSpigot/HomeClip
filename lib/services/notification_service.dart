@@ -5,7 +5,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../models/clip_item.dart';
 
-/// System notifications for "neuer Eintrag von <Gerät>".
+/// System notifications for "neuer Eintrag von `Gerät`".
 ///
 /// Only used while HomeClip is not in front (phone in background, Windows
 /// window hidden in the notification area or not focused). Entries arriving

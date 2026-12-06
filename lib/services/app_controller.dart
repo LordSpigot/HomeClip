@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
@@ -280,7 +279,6 @@ class AppController extends ChangeNotifier {
   /// Windows: files dragged into the window.
   Future<void> addDroppedPaths(List<String> paths) async {
     final files = <SharedPayload>[];
-    var folders = 0;
     final folders = <String>[];
     for (final path in paths) {
       if (await FileSystemEntity.isDirectory(path)) {
@@ -310,7 +308,7 @@ class AppController extends ChangeNotifier {
     return addFolder(path);
   }
 
-  /// Packs [folderPath] into "<Ordnername>.zip" (in a background isolate)
+  /// Packs [folderPath] into "`Ordnername.zip`" (in a background isolate)
   /// and adds that as a file entry. Photos/videos are stored uncompressed
   /// (they do not get smaller), everything else is compressed.
   Future<String> addFolder(String folderPath) async {

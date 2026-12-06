@@ -718,7 +718,9 @@ class P2PService {
       final port = pieces.length > 1 ? int.tryParse(pieces[1]) : fixedPort;
       if (port == null || port < 1 || port > 65535) return;
       if (_peers.values.any((peer) =>
-          peer.host == pieces.first && peer.port == port)) return;
+          peer.host == pieces.first && peer.port == port)) {
+        return;
+      }
       try {
         await _connectHost(
           host: pieces.first,
