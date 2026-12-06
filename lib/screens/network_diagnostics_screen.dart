@@ -245,7 +245,7 @@ class _NetworkDiagnosticsScreenState extends State<NetworkDiagnosticsScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Raum: ${controller.settings?.roomHash ?? ''}',
+                        'Raum: ${controller.roomHash}',
                         style: theme.textTheme.labelSmall,
                       ),
                     ],

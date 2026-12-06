@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -15,6 +14,7 @@ class AppSettings {
     this.autoSavePhotos = true,
     this.autoSaveSince,
     this.notifyNewItems = true,
+    this.cleanupDays = 0,
   });
 
   final String deviceId;
@@ -34,8 +34,11 @@ class AppSettings {
   /// HomeClip is in the background.
   final bool notifyNewItems;
 
-  String get roomHash =>
-      sha256.convert(utf8.encode(networkKey)).toString().substring(0, 16);
+  /// Delete entries older than this many days automatically (0 = off).
+  /// Pinned entries are never removed.
+  final int cleanupDays;
+
+  static const cleanupChoices = [0, 7, 30, 90];
 
   AppSettings copyWith({
     String? deviceName,
@@ -45,6 +48,7 @@ class AppSettings {
     bool? autoSavePhotos,
     DateTime? autoSaveSince,
     bool? notifyNewItems,
+    int? cleanupDays,
   }) =>
       AppSettings(
         deviceId: deviceId,
@@ -55,6 +59,7 @@ class AppSettings {
         autoSavePhotos: autoSavePhotos ?? this.autoSavePhotos,
         autoSaveSince: autoSaveSince ?? this.autoSaveSince,
         notifyNewItems: notifyNewItems ?? this.notifyNewItems,
+        cleanupDays: cleanupDays ?? this.cleanupDays,
       );
 }
 
@@ -67,6 +72,10 @@ class SettingsService {
   static const _autoSaveKey = 'auto_save_photos';
   static const _autoSaveSinceKey = 'auto_save_since_ms';
   static const _notifyKey = 'notify_new_items';
+  static const _cleanupKey = 'cleanup_days';
+  static const _derivedKeyKey = 'network_key_argon2';
+  static const _derivedForKey = 'network_key_argon2_for';
+  static const _viewModeKey = 'view_mode';
 
   // Initialize the platform-backed preferences only when settings are used.
   // Widget-only tests can create a controller without touching native plugins.
@@ -86,6 +95,7 @@ class SettingsService {
         await _prefs.getInt(_autoDownloadKey) ?? 50 * 1024 * 1024;
     final autoSave = await _prefs.getBool(_autoSaveKey) ?? true;
     final notify = await _prefs.getBool(_notifyKey) ?? true;
+    final cleanup = await _prefs.getInt(_cleanupKey) ?? 0;
     var sinceMs = await _prefs.getInt(_autoSaveSinceKey);
     if (sinceMs == null) {
       // First start with this feature: start from now, not from the history.
@@ -102,6 +112,7 @@ class SettingsService {
       autoSavePhotos: autoSave,
       autoSaveSince: DateTime.fromMillisecondsSinceEpoch(sinceMs, isUtc: true),
       notifyNewItems: notify,
+      cleanupDays: AppSettings.cleanupChoices.contains(cleanup) ? cleanup : 0,
     );
   }
 
@@ -126,10 +137,48 @@ class SettingsService {
     await _prefs.setInt(_autoDownloadKey, settings.autoDownloadBytes);
     await _prefs.setBool(_autoSaveKey, settings.autoSavePhotos);
     await _prefs.setBool(_notifyKey, settings.notifyNewItems);
+    await _prefs.setInt(_cleanupKey, settings.cleanupDays);
     final since = settings.autoSaveSince;
     if (since != null) {
       await _prefs.setInt(_autoSaveSinceKey, since.millisecondsSinceEpoch);
     }
+  }
+
+  /// Argon2 result for [fingerprint], so the slow derivation runs only
+  /// once per network key and device. The plain key is stored right next
+  /// to it anyway, so the cache does not weaken anything.
+  Future<List<int>?> loadDerivedKey(String fingerprint) async {
+    try {
+      if (await _prefs.getString(_derivedForKey) != fingerprint) return null;
+      final raw = await _prefs.getString(_derivedKeyKey);
+      if (raw == null) return null;
+      final bytes = base64Decode(raw);
+      return bytes.length == 32 ? bytes : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveDerivedKey(String fingerprint, List<int> key) async {
+    try {
+      await _prefs.setString(_derivedKeyKey, base64Encode(key));
+      await _prefs.setString(_derivedForKey, fingerprint);
+    } catch (_) {}
+  }
+
+  /// "list" or "grid" (local display preference).
+  Future<String> loadViewMode() async {
+    try {
+      return await _prefs.getString(_viewModeKey) ?? 'list';
+    } catch (_) {
+      return 'list';
+    }
+  }
+
+  Future<void> saveViewMode(String mode) async {
+    try {
+      await _prefs.setString(_viewModeKey, mode);
+    } catch (_) {}
   }
 
   static const _manualEndpointsKey = 'manual_endpoints';

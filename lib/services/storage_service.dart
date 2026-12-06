@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
 
@@ -24,6 +25,50 @@ class StorageService {
   // Full sync happens periodically; serialize unchanged metadata just once
   // per mutation instead of allocating new maps for every peer every 20 s.
   List<Map<String, dynamic>>? _networkCache;
+
+  // Delta sync (protocol 5): every change of an entry's network state
+  // (revision or "has file") gets a new sequence number. Peers ask for
+  // "everything after number N" instead of the complete list. Numbers live
+  // only in memory; [syncEpoch] changes on every start, so peers notice a
+  // restart and fall back to one full exchange.
+  final String syncEpoch = _randomEpoch();
+  int _syncSeq = 0;
+  bool _seqDirty = true;
+  final Map<String, int> _seqOf = {};
+  final Map<String, String> _fingerprintOf = {};
+
+  static String _randomEpoch() {
+    final random = Random.secure();
+    return List.generate(8, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  void _refreshSeq() {
+    if (!_seqDirty) return;
+    _seqDirty = false;
+    for (final item in _items.values) {
+      final fingerprint = jsonEncode(item.toNetworkJson());
+      if (_fingerprintOf[item.id] != fingerprint) {
+        _fingerprintOf[item.id] = fingerprint;
+        _seqOf[item.id] = ++_syncSeq;
+      }
+    }
+  }
+
+  /// Current change number of this device's state.
+  int get syncSeq {
+    _refreshSeq();
+    return _syncSeq;
+  }
+
+  /// Network records changed after [seq] (all records for 0).
+  List<Map<String, dynamic>> changesSince(int seq) {
+    _refreshSeq();
+    if (seq <= 0) return networkSnapshot;
+    return [
+      for (final item in _items.values)
+        if ((_seqOf[item.id] ?? 0) > seq) item.toNetworkJson(),
+    ];
+  }
 
   // Index writes are serialized and coalesced: concurrent merges, downloads
   // and local edits used to write the same .tmp file in parallel, which on
@@ -71,6 +116,8 @@ class StorageService {
     try {
       final uploads = Directory(p.join(_root!.path, 'web-uploads'));
       if (await uploads.exists()) await uploads.delete(recursive: true);
+      final scratch = Directory(p.join(_root!.path, 'scratch'));
+      if (await scratch.exists()) await scratch.delete(recursive: true);
     } catch (_) {}
     _exportedFile = File(p.join(_root!.path, 'gallery_saved.json'));
     try {
@@ -102,6 +149,7 @@ class StorageService {
   List<ClipItem> _sortedVisible() {
     final result = _items.values.where((e) => !e.isDeleted).toList();
     result.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       final byClock = HlcStamp.compareEncoded(b.createdHlc, a.createdHlc);
       return byClock != 0 ? byClock : b.id.compareTo(a.id);
     });
@@ -109,6 +157,37 @@ class StorageService {
   }
 
   List<ClipItem> get allItems => _items.values.toList(growable: false);
+
+  /// Space used on this device by HomeClip entries (files + texts).
+  StorageUsage get usage {
+    var files = 0;
+    var texts = 0;
+    var fileCount = 0;
+    for (final item in _items.values) {
+      if (item.isDeleted) continue;
+      if (item.isText) {
+        texts += item.text?.length ?? 0;
+      } else if (item.localFileName != null) {
+        files += item.sizeBytes;
+        fileCount++;
+      }
+    }
+    return StorageUsage(fileBytes: files, textBytes: texts, fileCount: fileCount);
+  }
+
+  /// Thumbnails (video previews) live here; safe to delete any time.
+  Future<Directory> thumbnailDirectory() async {
+    final dir = Directory(p.join(_root!.path, 'thumbnails'));
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// Scratch folder for ZIP archives of folders being added.
+  Future<Directory> scratchDirectory() async {
+    final dir = Directory(p.join(_root!.path, 'scratch'));
+    await dir.create(recursive: true);
+    return dir;
+  }
 
   List<Map<String, dynamic>> get networkSnapshot =>
       _networkCache ??= List<Map<String, dynamic>>.unmodifiable(
@@ -187,6 +266,7 @@ class StorageService {
           sha256: incoming.sha256 ?? existing.sha256,
           savedBy: incoming.savedBy ?? existing.savedBy,
           savedByName: incoming.savedByName ?? existing.savedByName,
+          pinned: incoming.pinned,
         );
       }
       changedIds.add(incoming.id);
@@ -294,11 +374,16 @@ class StorageService {
     if (path == null) return;
     final file = File(path);
     if (await file.exists()) await file.delete();
+    try {
+      final thumb = File(p.join(_root!.path, 'thumbnails', '${item.id}.jpg'));
+      if (await thumb.exists()) await thumb.delete();
+    } catch (_) {}
   }
 
   Future<void> _saveIndex() {
     _visibleCache = null;
     _networkCache = null;
+    _seqDirty = true;
     if (_indexFile == null) return Future<void>.value();
     final running = _saveRunning;
     if (running != null) {
@@ -359,4 +444,12 @@ class _DigestSink implements Sink<crypto.Digest> {
 
   @override
   void close() {}
+}
+
+class StorageUsage {
+  const StorageUsage({required this.fileBytes, required this.textBytes, required this.fileCount});
+  final int fileBytes;
+  final int textBytes;
+  final int fileCount;
+  int get totalBytes => fileBytes + textBytes;
 }

@@ -65,8 +65,8 @@ class HomeClipWordmark extends StatelessWidget {
     final theme = Theme.of(context);
     final style = textStyle ??
         theme.textTheme.titleLarge?.copyWith(
-          fontWeight: FontWeight.w800,
-          letterSpacing: -0.6,
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.9,
         );
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -79,7 +79,8 @@ class HomeClipWordmark extends StatelessWidget {
               const TextSpan(text: 'Home'),
               TextSpan(
                 text: 'Clip',
-                style: TextStyle(color: theme.colorScheme.primary),
+                // Geist two-tone wordmark: ink + muted gray.
+                style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
               ),
             ],
           ),

@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:nsd/nsd.dart';
 
@@ -19,9 +19,13 @@ class P2PService {
     required this.storage,
     required this.clock,
     required this.onChanged,
+    required this.keys,
     this.batterySnapshot,
     this.onPeerBattery,
-  }) : codec = SecureCodec(settings.networkKey);
+  }) : codec = SecureCodec.withKeys(keys);
+
+  /// Argon2-derived keys of the network key (see [NetworkKeys]).
+  final NetworkKeys keys;
 
   /// This device's current battery, sent along with hello/sync/status.
   final BatteryInfo? Function()? batterySnapshot;
@@ -40,10 +44,23 @@ class P2PService {
   /// "keep serving" mode once every new file has arrived somewhere.
   final Set<String> deliveredIds = {};
 
-  static const protocolVersion = '4';
+  // ---- Delta sync state per peer device (memory only).
+  // What of the peer's state we have merged: its epoch + change number.
+  final Map<String, _Cursor> _theirCursor = {};
+  // What of our state the peer has confirmed (only valid for our epoch).
+  final Map<String, int> _ourAck = {};
+  // Which entries the peer has the file of (complete after a full sync).
+  final Map<String, Map<String, bool>> _remotePayloads = {};
+
+  /// Address of a device that runs HomeClip 0.11 or older (protocol 4).
+  String? legacyPeerHost;
+
+  /// 5 (HomeClip 0.12): binary frames, Argon2 key, delta sync. Not
+  /// compatible with 4 – all devices must be updated together.
+  static const protocolVersion = '5';
   static const serviceType = '_homeclip._tcp';
   static const fixedPort = 45873;
-  static const chunkSize = 192 * 1024;
+  static const chunkSize = 512 * 1024;
 
   /// Safety-net interval for a full metadata sync while in the foreground.
   /// Changes are pushed immediately via 'poke'; this only catches misses.
@@ -115,7 +132,7 @@ class P2PService {
   bool get started => _started;
   List<PeerEndpoint> get peers => _peers.values.toList(growable: false);
 
-  String get _roomPrefix => 'hc-${settings.roomHash.substring(0, 8)}-';
+  String get _roomPrefix => 'hc5-${keys.roomHash.substring(0, 8)}-';
   String get _serviceName {
     final compact = settings.deviceId.replaceAll('-', '');
     final tail = compact.length >= 8 ? compact.substring(0, 8) : compact;
@@ -133,6 +150,9 @@ class P2PService {
       if (registrationError != null) 'Registrierung: $registrationError',
       if (discoveryError != null) 'Suche: $discoveryError',
     ];
+    if (legacyPeerHost != null) {
+      errors.add('Gerät $legacyPeerHost hat eine ältere HomeClip-Version (bis 0.11) – bitte aktualisieren');
+    }
     final suffix = errors.isEmpty ? '' : ' · ${errors.join(' · ')}';
     final recovered = automaticRecoveryCount == 0
         ? ''
@@ -798,6 +818,12 @@ class P2PService {
   }
 
   Future<void> _syncPeer(PeerEndpoint peer) async {
+    final id = peer.deviceId;
+    // Only changes since what the peer confirmed last time; everything if
+    // we do not know (first contact in this session, or after a restart).
+    final since = _ourAck[id] ?? 0;
+    final upTo = storage.syncSeq;
+    final cursor = _theirCursor[id];
     final response = await _requestSingle(
       peer,
       {
@@ -806,16 +832,36 @@ class P2PService {
         'name': settings.deviceName,
         'port': fixedPort,
         ..._batteryField(),
-        'items': storage.networkSnapshot,
+        'epoch': storage.syncEpoch,
+        'seq': upTo,
+        'since': since,
+        'items': storage.changesSince(since),
+        // Their state we already have: they only send what is newer.
+        if (cursor != null && _remotePayloads.containsKey(id))
+          'have': {'epoch': cursor.epoch, 'seq': cursor.seq},
       },
       requestTimeout: const Duration(seconds: 10),
     );
     if (response['t'] != 'sync') {
       throw StateError('Ungültige Sync-Antwort von ${peer.name}');
     }
-    _noteBattery(peer.deviceId, response['battery']);
+    _noteBattery(id, response['battery']);
+    if (response['resync'] == true) {
+      // The peer restarted and lost track of our files: send everything.
+      _ourAck.remove(id);
+      _resyncRequested = true;
+    } else {
+      _ourAck[id] = upTo;
+    }
     final entries = response['items'] as List<dynamic>? ?? const [];
-    final result = await _mergeRemoteEntries(entries);
+    final result = await _mergeRemoteEntries(
+      entries,
+      peerId: id,
+      full: response['full'] != false,
+    );
+    final epoch = response['epoch'] as String?;
+    final seq = (response['seq'] as num?)?.toInt();
+    if (epoch != null && seq != null) _theirCursor[id] = _Cursor(epoch, seq);
     // Not awaited: a large auto-download used to run inside the 12 s sync
     // timeout, count as a failed sync and, after three runs, drop the peer.
     if (result.downloads.isNotEmpty) {
@@ -826,11 +872,57 @@ class P2PService {
     }
   }
 
-  /// Merges a remote metadata list. Returns whether local state changed and
-  /// which payloads should be fetched automatically from that peer.
-  Future<_MergeResult> _mergeRemoteEntries(List<dynamic> entries) async {
+  /// Answer to an inbound 'sync': merges the sender's changes and returns
+  /// ours since what the sender already has.
+  Future<(Map<String, dynamic>, _MergeResult)> _answerSync(
+    Map<String, dynamic> request,
+  ) async {
+    final id = request['device'] as String? ?? '';
+    final since = (request['since'] as num?)?.toInt() ?? 0;
+    // Delta from a peer whose file list we do not know (we restarted):
+    // ask for one full list, otherwise we would offer it every file.
+    final needFull = since > 0 && !_remotePayloads.containsKey(id);
+    final entries = request['items'] as List<dynamic>? ?? const [];
+    final result = await _mergeRemoteEntries(
+      entries,
+      peerId: id,
+      full: since <= 0,
+    );
+    final epoch = request['epoch'] as String?;
+    final seq = (request['seq'] as num?)?.toInt();
+    if (epoch != null && seq != null && !needFull) {
+      _theirCursor[id] = _Cursor(epoch, seq);
+    }
+    final have = request['have'];
+    var from = 0;
+    if (have is Map && have['epoch'] == storage.syncEpoch) {
+      from = (have['seq'] as num?)?.toInt() ?? 0;
+      if (from > 0) _ourAck[id] = from;
+    }
+    final upTo = storage.syncSeq;
+    return (
+      {
+        't': 'sync',
+        ..._batteryField(),
+        'epoch': storage.syncEpoch,
+        'seq': upTo,
+        'full': from <= 0,
+        if (needFull) 'resync': true,
+        'items': storage.changesSince(from),
+      },
+      result,
+    );
+  }
+
+  /// Merges remote metadata (a full list or only changes). Returns whether
+  /// local state changed and which payloads to fetch from / offer to [peerId].
+  Future<_MergeResult> _mergeRemoteEntries(
+    List<dynamic> entries, {
+    required String peerId,
+    required bool full,
+  }) async {
     final remoteItems = <ClipItem>[];
-    final hasPayload = <String, bool>{};
+    final known = full ? <String, bool>{} : (_remotePayloads[peerId] ?? <String, bool>{});
 
     for (final raw in entries) {
       final map = Map<String, dynamic>.from(raw as Map);
@@ -838,31 +930,31 @@ class P2PService {
       final remote = ClipItem.fromJson(map);
       clock.observeEncoded(remote.revisionHlc);
       remoteItems.add(remote);
-      hasPayload[remote.id] = remoteHasPayload;
+      known[remote.id] = remoteHasPayload;
+      if (remoteHasPayload) deliveredIds.add(remote.id);
+    }
+    if (peerId.isNotEmpty && (full || _remotePayloads.containsKey(peerId))) {
+      _remotePayloads[peerId] = known;
     }
 
     final changed = await storage.mergeRemoteBatch(remoteItems);
     if (changed.isNotEmpty) onChanged();
-    hasPayload.forEach((id, has) {
-      if (has) deliveredIds.add(id);
-    });
 
+    // Checked against everything we know about the peer, not only this
+    // delta, so a failed download is retried on the next sync.
     final downloads = <String>[];
-    for (final remote in remoteItems) {
-      final local = storage.byId(remote.id);
-      if (local == null || local.isDeleted || local.isText) continue;
-      if (!local.hasLocalPayload &&
-          hasPayload[remote.id] == true &&
+    for (final local in storage.allItems) {
+      if (local.isDeleted || local.isText || local.hasLocalPayload) continue;
+      if (known[local.id] == true &&
           local.sizeBytes <= settings.autoDownloadBytes &&
-          !_downloading.containsKey(remote.id)) {
-        downloads.add(remote.id);
+          !_downloading.containsKey(local.id)) {
+        downloads.add(local.id);
       }
     }
-    // Files we have but the other device reported as missing: offer them.
-    // Include locally present files that the remote side has never heard
-    // about. The old logic only offered files in remoteItems, so a newly
-    // added file was never proactively pushed to a completely empty peer.
-    final offers = payloadOffersForRemote(storage.allItems, hasPayload);
+    // Files we have but the other device lacks (or never heard of).
+    final offers = _remotePayloads.containsKey(peerId)
+        ? payloadOffersForRemote(storage.allItems, known)
+        : const <String>[];
     return _MergeResult(
       changed: changed.isNotEmpty,
       downloads: downloads,
@@ -989,9 +1081,8 @@ class P2PService {
             clock.observeEncoded(item.revisionHlc);
             if (!metaReady.isCompleted) metaReady.complete(item);
           case 'chunk':
-            if (!chunks.isClosed) {
-              chunks.add(base64Decode(frame['data'] as String));
-            }
+            final data = frame[SecureCodec.binaryKey];
+            if (!chunks.isClosed && data is Uint8List) chunks.add(data);
           case 'done':
             finish(true);
           case 'missing':
@@ -1172,13 +1263,8 @@ class P2PService {
           break;
         case 'sync':
           _registerInboundPeer(socket, request);
-          final entries = request['items'] as List<dynamic>? ?? const [];
-          final result = await _mergeRemoteEntries(entries);
-          await writer.send({
-            't': 'sync',
-            ..._batteryField(),
-            'items': storage.networkSnapshot,
-          });
+          final (reply, result) = await _answerSync(request);
+          await writer.send(reply);
           // The reply already carries our complete state to the requester.
           // 0.6 answered every inbound sync with a sync of its own, so two
           // devices kept syncing each other in an endless ping-pong (constant
@@ -1224,6 +1310,12 @@ class P2PService {
         default:
           await writer.send({'t': 'error', 'message': 'Unknown request'});
       }
+    } on LegacyProtocolException {
+      // HomeClip 0.11 or older: cannot talk to it, but tell the user.
+      if (legacyPeerHost != socket.remoteAddress.address) {
+        legacyPeerHost = socket.remoteAddress.address;
+        onChanged();
+      }
     } catch (_) {
       // Wrong key, malformed request or disconnected peer: drop connection.
     } finally {
@@ -1244,7 +1336,7 @@ class P2PService {
         await writer.send({
           't': 'chunk',
           'seq': sequence++,
-          'data': base64Encode(bytes),
+          SecureCodec.binaryKey: bytes,
         });
       }
     } finally {
@@ -1290,7 +1382,8 @@ class P2PService {
         while (await frames.moveNext().timeout(const Duration(seconds: 30))) {
           final frame = frames.current;
           if (frame['t'] == 'chunk') {
-            chunks.add(base64Decode(frame['data'] as String));
+            final data = frame[SecureCodec.binaryKey];
+            if (data is Uint8List) chunks.add(data);
           } else {
             complete = frame['t'] == 'done';
             break;
@@ -1360,6 +1453,7 @@ class P2PService {
       if (await frames.moveNext().timeout(const Duration(seconds: 30)) &&
           frames.current['t'] == 'ok') {
         deliveredIds.add(id);
+        _remotePayloads[peer.deviceId]?[id] = true;
         onChanged();
       }
     } finally {
@@ -1430,6 +1524,12 @@ class _MergeResult {
   final bool changed;
   final List<String> downloads;
   final List<String> offers;
+}
+
+class _Cursor {
+  const _Cursor(this.epoch, this.seq);
+  final String epoch;
+  final int seq;
 }
 
 class _ConnectResult {

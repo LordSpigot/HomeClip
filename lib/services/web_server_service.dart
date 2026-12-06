@@ -22,7 +22,8 @@ typedef WebFileUpload = Future<void> Function(
 /// * Only started on explicit request, never persisted: after the app is
 ///   closed it is off until switched on again.
 /// * Access needs a random 6-digit PIN (new on every start). After login the
-///   browser gets an HttpOnly, SameSite=Strict session cookie.
+///   browser gets an HttpOnly, SameSite=Lax session cookie (POSTs also need
+///   the X-HomeClip header). The QR code carries a one-time login code.
 /// * Requests from outside private/loopback address ranges are refused.
 /// * Plain HTTP: inside the home network the PIN protects access, but the
 ///   traffic itself is not encrypted (unlike HomeClip's device sync).
@@ -49,6 +50,10 @@ class WebServerService {
 
   final _random = Random.secure();
   final Map<String, DateTime> _sessions = {};
+
+  // One-time login codes for the QR code ("scannen = angemeldet").
+  final Map<String, DateTime> _quickLogins = {};
+  static const _quickLoginLifetime = Duration(minutes: 10);
   final Map<String, _Failures> _failures = {};
 
   HttpServer? _server;
@@ -99,6 +104,19 @@ class WebServerService {
   void regeneratePin() {
     _pin = _newPin();
     _sessions.clear();
+    _quickLogins.clear();
+  }
+
+  /// Address for a QR code that logs the scanning phone in directly. The
+  /// code works once and for 10 minutes; the PIN itself is never put into
+  /// a URL (it would stay in the browser history).
+  String quickLoginUrl(String baseUrl) {
+    final now = DateTime.now();
+    _quickLogins.removeWhere((_, expires) => now.isAfter(expires));
+    final token = _newToken();
+    _quickLogins[token] = now.add(_quickLoginLifetime);
+    final base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    return '$base/q/$token';
   }
 
   String _newPin() =>
@@ -132,6 +150,17 @@ class WebServerService {
       }
       if (path == '/login' && method == 'POST') {
         return await _login(request, remote.address);
+      }
+      if (path.startsWith('/q/') && method == 'GET') {
+        final token = path.substring(3);
+        final expires = _quickLogins.remove(token);
+        if (expires != null && DateTime.now().isBefore(expires)) {
+          _startSession(response);
+          return await _redirect(response, '/');
+        }
+        return await _send(response, HttpStatus.ok,
+            loginPage(deviceName(), error: 'QR-Code abgelaufen – bitte PIN eingeben.'),
+            type: ContentType.html);
       }
 
       final authed = _isAuthed(request);
@@ -203,12 +232,7 @@ class WebServerService {
     final pin = Uri.splitQueryString(body)['pin']?.trim() ?? '';
     if (pin.length == 6 && pin == _pin) {
       _failures.remove(ip);
-      final token = _newToken();
-      _sessions[token] = DateTime.now().add(_sessionLifetime);
-      response.headers.add(
-        HttpHeaders.setCookieHeader,
-        '$_cookie=$token; Path=/; Max-Age=${_sessionLifetime.inSeconds}; HttpOnly; SameSite=Strict',
-      );
+      _startSession(response);
       return _redirect(response, '/');
     }
     final next = (failures?.count ?? 0) + 1;
@@ -220,6 +244,17 @@ class WebServerService {
     return _send(response, HttpStatus.unauthorized,
         loginPage(deviceName(), error: 'Falsche PIN.'),
         type: ContentType.html);
+  }
+
+  void _startSession(HttpResponse response) {
+    final token = _newToken();
+    _sessions[token] = DateTime.now().add(_sessionLifetime);
+    response.headers.add(
+      HttpHeaders.setCookieHeader,
+      // Lax (not Strict): the QR link is opened from the camera app, a
+      // "cross-site" navigation; Strict would drop the cookie right away.
+      '$_cookie=$token; Path=/; Max-Age=${_sessionLifetime.inSeconds}; HttpOnly; SameSite=Lax',
+    );
   }
 
   String? _sessionOf(HttpRequest request) {

@@ -19,6 +19,7 @@ class ClipItem {
     this.sha256,
     this.savedBy,
     this.savedByName,
+    this.pinned = false,
   });
 
   final String id;
@@ -45,6 +46,10 @@ class ClipItem {
   final String? savedBy;
   final String? savedByName;
 
+  /// Pinned entries stay on top and are never removed by automatic
+  /// cleanup (0.12+, synced to all devices).
+  final bool pinned;
+
   bool get isDeleted => deletedAt != null;
   bool get isText => kind == ClipKind.text;
   bool get hasLocalPayload => isText || localFileName != null;
@@ -61,6 +66,7 @@ class ClipItem {
     String? revisionHlc,
     String? savedBy,
     String? savedByName,
+    bool? pinned,
   }) {
     return ClipItem(
       id: id,
@@ -79,6 +85,7 @@ class ClipItem {
       sha256: sha256,
       savedBy: savedBy ?? this.savedBy,
       savedByName: savedByName ?? this.savedByName,
+      pinned: pinned ?? this.pinned,
     );
   }
 
@@ -102,6 +109,7 @@ class ClipItem {
         if (sha256 != null) 'sha256': sha256,
         if (savedBy != null) 'savedBy': savedBy,
         if (savedByName != null) 'savedByName': savedByName,
+        if (pinned) 'pinned': true,
       };
 
   Map<String, dynamic> toNetworkJson() => {
@@ -136,6 +144,7 @@ class ClipItem {
       sha256: json['sha256'] as String?,
       savedBy: json['savedBy'] as String?,
       savedByName: json['savedByName'] as String?,
+      pinned: json['pinned'] == true,
     );
   }
 }

@@ -10,6 +10,7 @@ import '../services/desktop_service.dart';
 import '../services/export_service.dart';
 import '../theme/app_theme.dart';
 import '../version.dart';
+import '../widgets/format.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/homeclip_logo.dart';
 import 'network_diagnostics_screen.dart';
@@ -140,7 +141,7 @@ class SettingsScreen extends StatelessWidget {
                       ListTile(
                         leading: const Icon(Icons.key_rounded),
                         title: const Text('Netzwerkschlüssel'),
-                        subtitle: Text('•••••••••••• · Raum ${settings.roomHash}'),
+                        subtitle: Text('•••••••••••• · Raum ${controller.roomHash}'),
                         trailing: IconButton(
                           tooltip: 'Schlüssel kopieren',
                           icon: const Icon(Icons.copy_rounded),
@@ -229,6 +230,79 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SectionLabel('Ordnung & Speicher'),
+                GlassSurface(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Builder(builder: (context) {
+                        final usage = controller.storageUsage;
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.storage_rounded),
+                          title: Text('${formatBytes(usage.totalBytes)} auf diesem Gerät belegt'),
+                          subtitle: Text(
+                            '${usage.fileCount} ${usage.fileCount == 1 ? 'Datei' : 'Dateien'} '
+                            '(${formatBytes(usage.fileBytes)}) · Texte ${formatBytes(usage.textBytes)}. '
+                            'Löschen gibt den Platz auf allen Geräten frei.',
+                          ),
+                        );
+                      }),
+                      const Divider(),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.auto_delete_outlined),
+                        title: const Text('Automatisch aufräumen'),
+                        subtitle: const Text(
+                          'Löscht ältere Einträge auf allen Geräten. Angeheftete (📌) '
+                          'bleiben immer erhalten.',
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: SegmentedButton<int>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment(value: 0, label: Text('Aus')),
+                            ButtonSegment(value: 7, label: Text('7 Tage')),
+                            ButtonSegment(value: 30, label: Text('30 Tage')),
+                            ButtonSegment(value: 90, label: Text('90 Tage')),
+                          ],
+                          selected: {settings.cleanupDays},
+                          onSelectionChanged: (value) async {
+                            final days = value.first;
+                            if (days > 0) {
+                              final old = controller.items
+                                  .where((i) =>
+                                      !i.pinned &&
+                                      i.createdAt.isBefore(DateTime.now().toUtc().subtract(Duration(days: days))))
+                                  .length;
+                              if (old > 0) {
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (context) => AlertDialog(
+                                    title: const Text('Jetzt aufräumen?'),
+                                    content: Text(
+                                      '$old ${old == 1 ? 'Eintrag ist' : 'Einträge sind'} älter als $days Tage '
+                                      'und ${old == 1 ? 'wird' : 'werden'} sofort auf allen Geräten gelöscht.',
+                                    ),
+                                    actions: [
+                                      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Abbrechen')),
+                                      FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Aufräumen')),
+                                    ],
+                                  ),
+                                );
+                                if (ok != true) return;
+                              }
+                            }
+                            await controller.setCleanupDays(days);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const SectionLabel('Benachrichtigungen'),
                 GlassSurface(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -290,7 +364,8 @@ class SettingsScreen extends StatelessWidget {
                         _Shortcut(keys: 'Strg + N', label: 'Neuen Text schreiben'),
                         _Shortcut(keys: 'Strg + F', label: 'Ablage durchsuchen'),
                         _Shortcut(keys: 'F5', label: 'Synchronisieren'),
-                        _Shortcut(keys: 'Ziehen & Ablegen', label: 'Dateien ins Fenster ziehen'),
+                        _Shortcut(keys: 'Ziehen & Ablegen', label: 'Dateien oder Ordner ins Fenster ziehen'),
+                        _Shortcut(keys: 'Strg + A / Entf', label: 'In der Auswahl: alle wählen / löschen'),
                         _Shortcut(keys: 'Rechtsklick', label: 'Aktionen für einen Eintrag'),
                         _Shortcut(keys: 'Gedrückt halten', label: 'Aktionen per Touch'),
                       ],
@@ -482,7 +557,7 @@ class _Shortcut extends StatelessWidget {
               borderRadius: BorderRadius.circular(6),
               border: Border.all(color: palette.hairline),
             ),
-            child: Text(keys, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700)),
+            child: Text(keys, style: AppTheme.mono(context, size: 12, weight: FontWeight.w500, color: theme.colorScheme.onSurface)),
           ),
         ],
       ),
@@ -550,10 +625,14 @@ class _WebServerPanel extends StatelessWidget {
                       content: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _QrBox(data: urls.first),
+                          _QrBox(data: controller.webQuickLoginUrl(urls.first) ?? urls.first),
                           const SizedBox(height: 12),
-                          Text('Mit der Kamera scannen, dann PIN ${controller.webPin ?? ''} eingeben.',
-                              textAlign: TextAlign.center),
+                          Text(
+                            'Mit der Handykamera scannen – du bist direkt angemeldet '
+                            '(Code gilt einmal, 10 Minuten). Sonst Adresse öffnen und '
+                            'PIN ${controller.webPin ?? ''} eingeben.',
+                            textAlign: TextAlign.center,
+                          ),
                         ],
                       ),
                       actions: [

@@ -14,6 +14,7 @@ import '../widgets/clip_card.dart';
 import '../widgets/format.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/homeclip_logo.dart';
+import '../widgets/media_tile.dart';
 import '../widgets/sync_action_button.dart';
 import 'network_diagnostics_screen.dart';
 import 'settings_screen.dart';
@@ -40,6 +41,18 @@ class _HomeScreenState extends State<HomeScreen> {
   String _query = '';
   bool _addFlowOpen = false;
   bool _dragging = false;
+
+  /// Multi-select (long press on phones, "Auswählen" / checkbox on desktop).
+  final Set<String> _selected = {};
+  bool get _selecting => _selected.isNotEmpty;
+
+  bool get _gallery => controller.viewMode == 'grid';
+
+  void _toggleSelect(ClipItem item) {
+    setState(() {
+      if (!_selected.remove(item.id)) _selected.add(item.id);
+    });
+  }
 
   AppController get controller => widget.controller;
   StreamSubscription<String>? _noticeSub;
@@ -78,6 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
       controller.items.where((e) => !_pendingDeletes.containsKey(e.id)).toList();
 
   bool _matches(ClipItem item) {
+    if (_gallery && item.kind != ClipKind.image && item.kind != ClipKind.video) return false;
     if (_filter != null && item.kind != _filter) return false;
     if (_query.isEmpty) return true;
     final haystack = (item.isText ? item.text : item.fileName) ?? '';
@@ -107,6 +121,52 @@ class _HomeScreenState extends State<HomeScreen> {
         controller.deleteItem(pending);
       }
     });
+  }
+
+  void _deleteSelected() {
+    final items = _visible.where((i) => _selected.contains(i.id)).toList();
+    if (items.isEmpty) return;
+    setState(() {
+      for (final item in items) {
+        _pendingDeletes[item.id] = item;
+      }
+      _selected.clear();
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger
+        .showSnackBar(
+          SnackBar(
+            content: Text(items.length == 1 ? '1 Eintrag gelöscht' : '${items.length} Einträge gelöscht'),
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(label: 'Rückgängig', onPressed: () {}),
+          ),
+        )
+        .closed
+        .then((reason) {
+      final pending = [
+        for (final item in items)
+          if (_pendingDeletes.remove(item.id) != null) item,
+      ];
+      if (pending.isEmpty) return;
+      if (reason == SnackBarClosedReason.action) {
+        if (mounted) setState(() {});
+      } else {
+        unawaited(controller.deleteItems(pending));
+      }
+    });
+  }
+
+  Future<void> _pinSelected() async {
+    final items = _visible.where((i) => _selected.contains(i.id)).toList();
+    // Pin all unless every selected entry is already pinned (then unpin).
+    final pin = !items.every((i) => i.pinned);
+    for (final item in items) {
+      await controller.setPinned(item, pin);
+    }
+    if (!mounted) return;
+    setState(_selected.clear);
+    ClipActions.notify(context, pin ? 'Angeheftet' : 'Gelöst');
   }
 
   static String _shorten(String s) {
@@ -139,6 +199,18 @@ class _HomeScreenState extends State<HomeScreen> {
       controller.syncNow();
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.escape && _selecting) {
+      setState(_selected.clear);
+      return KeyEventResult.handled;
+    }
+    if (mod && key == LogicalKeyboardKey.keyA && !typing && _selecting) {
+      setState(() => _selected.addAll(_visible.where(_matches).map((i) => i.id)));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.delete && _selecting && !typing) {
+      _deleteSelected();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.escape && (typing || _query.isNotEmpty || _filter != null)) {
       _search.clear();
       setState(() => _filter = null);
@@ -164,6 +236,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final all = _visible;
     final items = all.where(_matches).toList();
     final topInset = MediaQuery.paddingOf(context).top;
+    // Entries deleted elsewhere drop out of the selection.
+    _selected.removeWhere((id) => !all.any((i) => i.id == id));
 
     return FocusScope(
       node: _keys,
@@ -178,8 +252,10 @@ class _HomeScreenState extends State<HomeScreen> {
             child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
-                _appBar(context),
+                _selecting ? _selectionBar(context, items) : _appBar(context),
                 SliverToBoxAdapter(child: _centered(_toolbar(context, all))),
+                if (controller.zipping != null || controller.legacyPeerHost != null)
+                  SliverToBoxAdapter(child: _centered(_banners(context))),
                 if (items.isEmpty)
                   SliverFillRemaining(
                     hasScrollBody: false,
@@ -191,18 +267,20 @@ class _HomeScreenState extends State<HomeScreen> {
                       },
                     ),
                   )
+                else if (_gallery)
+                  ..._gallerySections(items)
                 else
                   ..._sections(items),
                 const SliverToBoxAdapter(child: SizedBox(height: 120)),
               ],
             ),
           ),
-          floatingActionButton: FloatingActionButton.extended(
-            tooltip: _isDesktop ? 'Neuer Eintrag (Strg+V / Strg+N)' : 'Neuen Eintrag hinzufügen',
-            onPressed: _startAdd,
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Hinzufügen'),
-          ),
+          floatingActionButton: _selecting
+              ? null
+              : _AddButton(
+                  tooltip: _isDesktop ? 'Neuer Eintrag (Strg+V / Strg+N)' : 'Neuen Eintrag hinzufügen',
+                  onPressed: _startAdd,
+                ),
         ),
       )),
     );
@@ -319,6 +397,104 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _selectionBar(BuildContext context, List<ClipItem> items) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    final chosen = items.where((i) => _selected.contains(i.id)).toList();
+    final allPinned = chosen.isNotEmpty && chosen.every((i) => i.pinned);
+    return SliverAppBar(
+      pinned: true,
+      toolbarHeight: 64,
+      automaticallyImplyLeading: false,
+      backgroundColor: Colors.transparent,
+      flexibleSpace: const GlassBarBackground(),
+      titleSpacing: 0,
+      title: _centered(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Auswahl beenden (Esc)',
+                onPressed: () => setState(_selected.clear),
+                icon: const Icon(Icons.close_rounded),
+              ),
+              const SizedBox(width: 4),
+              BrandBadge(child: Text('${_selected.length}')),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('ausgewählt',
+                    style: theme.textTheme.titleMedium, overflow: TextOverflow.ellipsis),
+              ),
+              IconButton(
+                tooltip: _isDesktop ? 'Alle auswählen (Strg+A)' : 'Alle auswählen',
+                onPressed: () => setState(() => _selected.addAll(items.map((i) => i.id))),
+                icon: const Icon(Icons.select_all_rounded),
+              ),
+              IconButton(
+                tooltip: allPinned ? 'Lösen' : 'Anheften',
+                onPressed: _pinSelected,
+                icon: Icon(allPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded),
+              ),
+              IconButton(
+                tooltip: _isDesktop ? 'Löschen (Entf)' : 'Löschen',
+                onPressed: _deleteSelected,
+                icon: Icon(Icons.delete_outline_rounded, color: palette.danger),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _banners(BuildContext context) {
+    final theme = Theme.of(context);
+    final palette = HomeClipPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+      child: Column(
+        children: [
+          if (controller.zipping != null)
+            GlassSurface(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Packe Ordner „${controller.zipping}“ als ZIP …',
+                      style: theme.textTheme.bodyMedium),
+                  const SizedBox(height: 8),
+                  const LinearProgressIndicator(minHeight: 3),
+                ],
+              ),
+            ),
+          if (controller.legacyPeerHost != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: GlassSurface(
+                tint: palette.warning.withValues(alpha: .12),
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  children: [
+                    Icon(Icons.system_update_rounded, color: palette.warning),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Ein Gerät (${controller.legacyPeerHost}) nutzt noch eine ältere '
+                        'HomeClip-Version. Bitte dort auf 0.12 aktualisieren – sonst '
+                        'können sich die Geräte nicht mehr verbinden.',
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _toolbar(BuildContext context, List<ClipItem> all) {
     final theme = Theme.of(context);
     final palette = HomeClipPalette.of(context);
@@ -339,9 +515,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Privat & verschlüsselt  ·  ${all.length} ${all.length == 1 ? 'Eintrag' : 'Einträge'}',
-                    style: theme.textTheme.labelMedium?.copyWith(color: palette.muted),
+                    '${all.length} ${all.length == 1 ? 'Eintrag' : 'Einträge'} · '
+                    '${formatBytes(controller.storageUsage.totalBytes)} lokal · verschlüsselt',
+                    style: AppTheme.mono(context, size: 12),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
+                ),
+                _ViewToggle(
+                  gallery: _gallery,
+                  onChanged: (grid) {
+                    setState(() {
+                      if (grid && (_filter == ClipKind.text || _filter == ClipKind.file)) _filter = null;
+                    });
+                    unawaited(controller.setViewMode(grid ? 'grid' : 'list'));
+                  },
                 ),
               ],
             ),
@@ -378,13 +566,16 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(
                 children: [
                   _chip(
-                    label: 'Alle',
-                    count: all.length,
+                    label: _gallery ? 'Fotos & Videos' : 'Alle',
+                    count: _gallery
+                        ? (counts[ClipKind.image] ?? 0) + (counts[ClipKind.video] ?? 0)
+                        : all.length,
                     selected: _filter == null,
                     onTap: () => setState(() => _filter = null),
                   ),
                   for (final kind in ClipKind.values)
-                    if ((counts[kind] ?? 0) > 0 || _filter == kind)
+                    if (((counts[kind] ?? 0) > 0 || _filter == kind) &&
+                        (!_gallery || kind == ClipKind.image || kind == ClipKind.video))
                       _chip(
                         label: kindPlural(kind),
                         count: counts[kind] ?? 0,
@@ -410,23 +601,25 @@ class _HomeScreenState extends State<HomeScreen> {
     IconData? icon,
     Color? color,
   }) {
-    final theme = Theme.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final palette = HomeClipPalette.of(context);
+    // Geist tab: selected = inverted ink pill, others hairline pills.
+    final fg = selected ? scheme.surface : scheme.onSurface;
     return Padding(
-      padding: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.only(right: 6),
       child: ChoiceChip(
         selected: selected,
         onSelected: (_) => onTap(),
-        avatar: icon == null ? null : Icon(icon, size: 16, color: color),
+        avatar: icon == null ? null : Icon(icon, size: 15, color: selected ? fg : color),
+        side: BorderSide(color: selected ? scheme.onSurface : palette.cardBorder),
         label: Text.rich(
           TextSpan(
             text: label,
+            style: TextStyle(color: fg, fontWeight: FontWeight.w500),
             children: [
               TextSpan(
                 text: '  $count',
-                style: TextStyle(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w500,
-                ),
+                style: AppTheme.mono(context, size: 11.5, color: selected ? fg.withValues(alpha: .7) : palette.muted),
               ),
             ],
           ),
@@ -441,7 +634,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final groups = <String, List<ClipItem>>{};
     final now = DateTime.now();
     for (final item in items) {
-      groups.putIfAbsent(dayBucket(item.createdAt.toLocal(), now: now), () => <ClipItem>[]).add(item);
+      final key = item.pinned ? 'Angeheftet' : dayBucket(item.createdAt.toLocal(), now: now);
+      groups.putIfAbsent(key, () => <ClipItem>[]).add(item);
     }
     final slivers = <Widget>[];
     for (final group in groups.entries) {
@@ -471,7 +665,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
                 child: Dismissible(
                   key: ValueKey('clip-${item.id}'),
-                  direction: DismissDirection.endToStart,
+                  direction: _selecting ? DismissDirection.none : DismissDirection.endToStart,
                   background: const _DeleteBackground(),
                   onDismissed: (_) => _deleteWithUndo(item),
                   child: ClipCard(
@@ -479,6 +673,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     item: item,
                     controller: controller,
                     onDelete: () => _deleteWithUndo(item),
+                    selectionMode: _selecting,
+                    selected: _selected.contains(item.id),
+                    onSelect: () => _toggleSelect(item),
                   ),
                 ),
               ),
@@ -486,6 +683,59 @@ class _HomeScreenState extends State<HomeScreen> {
           },
         ),
       );
+    }
+    return slivers;
+  }
+
+  List<Widget> _gallerySections(List<ClipItem> items) {
+    final groups = <String, List<ClipItem>>{};
+    final now = DateTime.now();
+    for (final item in items) {
+      final key = item.pinned ? 'Angeheftet' : dayBucket(item.createdAt.toLocal(), now: now);
+      groups.putIfAbsent(key, () => <ClipItem>[]).add(item);
+    }
+    final width = MediaQuery.sizeOf(context).width;
+    final side = width > 888 ? (width - 860) / 2 + 14 : 14.0;
+    final slivers = <Widget>[];
+    for (final group in groups.entries) {
+      slivers.add(SliverToBoxAdapter(
+        child: _centered(Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: SectionLabel(group.key,
+              trailing: Text('${group.value.length}', style: Theme.of(context).textTheme.labelSmall)),
+        )),
+      ));
+      slivers.add(SliverPadding(
+        padding: EdgeInsets.fromLTRB(side, 0, side, 6),
+        sliver: SliverGrid.builder(
+          gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: _isDesktop ? 180 : 132,
+            mainAxisSpacing: 4,
+            crossAxisSpacing: 4,
+          ),
+          itemCount: group.value.length,
+          itemBuilder: (context, index) {
+            final item = group.value[index];
+            return GalleryTile(
+              key: ValueKey('tile-${item.id}'),
+              item: item,
+              controller: controller,
+              selected: _selected.contains(item.id),
+              selectionMode: _selecting,
+              onTap: () {
+                if (_selecting) {
+                  _toggleSelect(item);
+                } else {
+                  unawaited(_guard(() async {
+                    await openMedia(context, controller, item);
+                  }));
+                }
+              },
+              onLongPress: () => _toggleSelect(item),
+            );
+          },
+        ),
+      ));
     }
     return slivers;
   }
@@ -697,6 +947,38 @@ class _HomeScreenState extends State<HomeScreen> {
                     Expanded(child: tile(ClipKind.file, 'Dateien', 'PDF, ZIP, mehrere')),
                   ],
                 ),
+                const SizedBox(height: 10),
+                GlassCard(
+                  highlight: palette.fileKind,
+                  onTap: () => Navigator.pop(sheetContext, _AddChoice.folder),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: palette.fileKind.withValues(alpha: .15),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(Icons.folder_zip_rounded, color: palette.fileKind, size: 22),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Ordner', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.onSurface)),
+                              Text('Ganzer Ordner, kommt als ZIP an', style: theme.textTheme.labelSmall),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -706,6 +988,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted || choice == null) return;
     if (choice == _AddChoice.clipboard) {
       await _confirmClipboard(fallbackToChoices: false);
+    } else if (choice == _AddChoice.folder) {
+      await _guard(() async {
+        final summary = await controller.pickFolder();
+        if (summary != null && mounted) ClipActions.notify(context, summary);
+      });
     } else if (choice == ClipKind.text) {
       await _textSheet();
     } else if (choice is ClipKind) {
@@ -808,7 +1095,103 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-enum _AddChoice { clipboard, other }
+enum _AddChoice { clipboard, other, folder }
+
+/// Main action: Geist ink pill (white on black / black on white).
+class _AddButton extends StatelessWidget {
+  const _AddButton({required this.tooltip, required this.onPressed});
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ink = scheme.surface;
+    return Tooltip(
+      message: tooltip,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.onSurface,
+          borderRadius: BorderRadius.circular(999),
+          // Dark: a faint ring separates the white pill from photos below.
+          border: dark ? Border.all(color: Colors.black.withValues(alpha: .6), width: 2) : null,
+          boxShadow: dark ? null : AppTheme.lightFloatShadow,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: const Key('homeclip-add'),
+            customBorder: const StadiumBorder(),
+            onTap: onPressed,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 22, 14),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.add_rounded, color: ink, size: 22),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Hinzufügen',
+                    style: TextStyle(color: ink, fontWeight: FontWeight.w500, fontSize: 15, letterSpacing: -0.2),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// List / gallery switch.
+class _ViewToggle extends StatelessWidget {
+  const _ViewToggle({required this.gallery, required this.onChanged});
+  final bool gallery;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomeClipPalette.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    Widget button(bool grid, IconData icon, String tip) {
+      final active = grid == gallery;
+      return Tooltip(
+        message: tip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => onChanged(grid),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: active ? scheme.onSurface.withValues(alpha: .10) : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(icon, size: 17, color: active ? scheme.onSurface : palette.muted),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: palette.card,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.cardBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          button(false, Icons.view_agenda_outlined, 'Liste'),
+          button(true, Icons.grid_view_rounded, 'Galerie (Fotos & Videos)'),
+        ],
+      ),
+    );
+  }
+}
 
 class _PeerPill extends StatelessWidget {
   const _PeerPill({required this.count, required this.starting, required this.onTap});
@@ -827,8 +1210,8 @@ class _PeerPill extends StatelessWidget {
     return Tooltip(
       message: online ? '$count ${count == 1 ? 'Gerät' : 'Geräte'} verbunden' : 'Keine Geräte verbunden',
       child: Material(
-        color: color.withValues(alpha: .12),
-        shape: StadiumBorder(side: BorderSide(color: color.withValues(alpha: .25))),
+        color: palette.card,
+        shape: StadiumBorder(side: BorderSide(color: palette.cardBorder)),
         child: InkWell(
           customBorder: const StadiumBorder(),
           onTap: onTap,
@@ -839,11 +1222,11 @@ class _PeerPill extends StatelessWidget {
               children: [
                 _StatusDot(color: color),
                 const SizedBox(width: 7),
-                Icon(Icons.devices_rounded, size: 15, color: color),
-                const SizedBox(width: 4),
+                Icon(Icons.devices_rounded, size: 15, color: theme.colorScheme.onSurface),
+                const SizedBox(width: 5),
                 Text(
                   label,
-                  style: theme.textTheme.labelLarge?.copyWith(color: color, fontWeight: FontWeight.w700),
+                  style: AppTheme.mono(context, size: 13, weight: FontWeight.w500, color: theme.colorScheme.onSurface),
                 ),
               ],
             ),
@@ -897,7 +1280,7 @@ class _DeleteBackground extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('Löschen', style: TextStyle(color: danger, fontWeight: FontWeight.w700)),
+          Text('Löschen', style: TextStyle(color: danger, fontWeight: FontWeight.w500)),
           const SizedBox(width: 8),
           Icon(Icons.delete_outline_rounded, color: danger),
         ],
@@ -927,23 +1310,22 @@ class _EmptyState extends StatelessWidget {
               if (filtered)
                 Icon(Icons.search_off_rounded, size: 56, color: palette.muted)
               else
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppTheme.brandViolet.withValues(alpha: .35),
-                        blurRadius: 60,
-                        spreadRadius: 4,
-                      ),
+                // Geist: the gradient appears only here, large and soft.
+                const SizedBox(
+                  height: 150,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    clipBehavior: Clip.none,
+                    children: [
+                      BrandMesh(size: 200),
+                      HomeClipLogo(size: 88),
                     ],
                   ),
-                  child: const HomeClipLogo(size: 88),
                 ),
               const SizedBox(height: 22),
               Text(
-                filtered ? 'Keine Treffer' : 'Deine Ablage ist leer',
-                style: theme.textTheme.titleLarge,
+                filtered ? 'Keine Treffer.' : 'Deine Ablage ist leer.',
+                style: theme.textTheme.headlineSmall,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),

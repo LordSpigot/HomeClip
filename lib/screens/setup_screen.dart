@@ -45,25 +45,22 @@ class _SetupScreenState extends State<SetupScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Center(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(30),
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppTheme.brandViolet.withValues(alpha: .40),
-                              blurRadius: 48,
-                              offset: const Offset(0, 14),
-                            ),
-                          ],
-                        ),
-                        child: const HomeClipLogo(size: 104),
+                    // Hero: the one place where the logo gradient is shown big.
+                    const SizedBox(
+                      height: 170,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        clipBehavior: Clip.none,
+                        children: [
+                          BrandMesh(size: 230),
+                          HomeClipLogo(size: 104),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 26),
+                    const SizedBox(height: 20),
                     Text(
-                      'Willkommen bei HomeClip',
-                      style: theme.textTheme.headlineSmall,
+                      'Willkommen bei HomeClip.',
+                      style: theme.textTheme.headlineMedium,
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 8),

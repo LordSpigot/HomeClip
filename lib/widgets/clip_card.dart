@@ -4,12 +4,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../models/clip_item.dart';
-import '../screens/media_viewer_screen.dart';
 import '../services/app_controller.dart';
 import '../theme/app_theme.dart';
 import 'clip_actions.dart';
 import 'format.dart';
 import 'glass_surface.dart';
+import 'media_tile.dart';
 
 /// One compact entry in the HomeClip list.
 ///
@@ -25,6 +25,9 @@ class ClipCard extends StatefulWidget {
     required this.item,
     required this.controller,
     this.onDelete,
+    this.selectionMode = false,
+    this.selected = false,
+    this.onSelect,
   });
 
   final ClipItem item;
@@ -34,11 +37,18 @@ class ClipCard extends StatefulWidget {
   /// immediately when null.
   final VoidCallback? onDelete;
 
+  /// Multi-select: tap toggles the selection instead of opening.
+  final bool selectionMode;
+  final bool selected;
+
+  /// Toggles this entry's selection (also starts selection mode).
+  final VoidCallback? onSelect;
+
   @override
   State<ClipCard> createState() => _ClipCardState();
 }
 
-enum _ClipAction { open, copy, download, save, photos, share, delete }
+enum _ClipAction { open, copy, download, save, photos, share, pin, select, delete }
 
 class _ClipCardState extends State<ClipCard> {
   bool _copied = false;
@@ -76,31 +86,54 @@ class _ClipCardState extends State<ClipCard> {
       onSecondaryTapUp: (details) => _showContextMenu(details.globalPosition),
       // Windows touchscreens (e.g. Surface): press and hold opens the same
       // menu as a right-click, since touch has no secondary button.
-      onLongPressStart: _isDesktop
+      onLongPressStart: _isDesktop && !widget.selectionMode
           ? (details) => _showContextMenu(details.globalPosition)
           : null,
       child: GlassCard(
         highlight: palette.kind(item.kind),
-        onTap: () => _run(_ClipAction.open),
-        onLongPress: item.isText && !_isDesktop ? () => _run(_ClipAction.copy) : null,
+        selected: widget.selected,
+        onTap: widget.selectionMode ? widget.onSelect : () => _run(_ClipAction.open),
+        // Phones: long press starts multi-select (copy is the trailing button).
+        onLongPress: !_isDesktop ? widget.onSelect : null,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 10, 4, 10),
           child: Row(
             children: [
-              _Leading(item: item, payload: actions.payload, available: available),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                child: widget.selectionMode
+                    ? _SelectMark(key: const ValueKey('mark'), selected: widget.selected)
+                    : ClipThumbnail(
+                        key: const ValueKey('thumb'),
+                        item: item,
+                        controller: widget.controller,
+                        size: 48,
+                      ),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
+                    Text.rich(
+                      TextSpan(children: [
+                        if (item.pinned)
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Icon(Icons.push_pin_rounded, size: 14, color: theme.colorScheme.primary),
+                            ),
+                          ),
+                        TextSpan(text: title),
+                      ]),
                       maxLines: item.isText ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         height: 1.3,
+                        letterSpacing: -0.2,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -108,19 +141,22 @@ class _ClipCardState extends State<ClipCard> {
                       meta,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall,
+                      style: AppTheme.mono(context, size: 11.5),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 4),
-              _primaryButton(context, available),
-              PopupMenuButton<_ClipAction>(
-                tooltip: 'Weitere Aktionen',
-                icon: Icon(Icons.more_horiz_rounded, size: 20, color: palette.muted),
-                onSelected: _run,
-                itemBuilder: (_) => _menuEntries(available),
-              ),
+              if (!widget.selectionMode) ...[
+                _primaryButton(context, available),
+                PopupMenuButton<_ClipAction>(
+                  tooltip: 'Weitere Aktionen',
+                  icon: Icon(Icons.more_horiz_rounded, size: 20, color: palette.muted),
+                  onSelected: _run,
+                  itemBuilder: (_) => _menuEntries(available),
+                ),
+              ] else
+                const SizedBox(width: 12),
             ],
           ),
         ),
@@ -188,6 +224,10 @@ class _ClipCardState extends State<ClipCard> {
       if (available && actions.canSaveToPhotos)
         entry(_ClipAction.photos, Icons.photo_library_outlined, 'In Fotos sichern'),
       if (available) entry(_ClipAction.share, Icons.ios_share_rounded, 'Teilen'),
+      entry(_ClipAction.pin, item.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+          item.pinned ? 'Lösen' : 'Anheften'),
+      if (widget.onSelect != null)
+        entry(_ClipAction.select, Icons.check_circle_outline_rounded, 'Auswählen'),
       const PopupMenuDivider(),
       entry(_ClipAction.delete, Icons.delete_outline_rounded, 'Löschen',
           color: HomeClipPalette.of(context).danger),
@@ -228,6 +268,13 @@ class _ClipCardState extends State<ClipCard> {
         await actions.saveToPhotos(context);
       case _ClipAction.share:
         await actions.share(context);
+      case _ClipAction.pin:
+        await widget.controller.setPinned(item, !item.pinned);
+        if (mounted) {
+          ClipActions.notify(context, item.pinned ? 'Gelöst' : 'Angeheftet – bleibt oben und wird nie automatisch gelöscht');
+        }
+      case _ClipAction.select:
+        widget.onSelect?.call();
       case _ClipAction.delete:
         if (widget.onDelete != null) {
           widget.onDelete!();
@@ -251,10 +298,9 @@ class _ClipCardState extends State<ClipCard> {
     final actions = _actions;
     if (item.isText) {
       await _showText();
-    } else if (item.kind == ClipKind.image && actions.isAvailableOnDisk) {
-      await Navigator.of(context).push(
-        MediaViewerScreen.route(controller: widget.controller, item: item),
-      );
+    } else if ((item.kind == ClipKind.image || item.kind == ClipKind.video) &&
+        actions.isAvailableOnDisk) {
+      await openMedia(context, widget.controller, item);
     } else {
       await _showFileDetails();
     }
@@ -280,7 +326,7 @@ class _ClipCardState extends State<ClipCard> {
                     const Spacer(),
                     Text(
                       '${text.characters.length} Zeichen · ${formatWhen(item.createdAt.toLocal())}',
-                      style: theme.textTheme.labelSmall,
+                      style: AppTheme.mono(context, size: 11.5),
                     ),
                   ],
                 ),
@@ -384,7 +430,7 @@ class _ClipCardState extends State<ClipCard> {
                                 formatWhen(item.createdAt.toLocal()),
                                 ?origin,
                               ].join('  ·  '),
-                              style: theme.textTheme.labelSmall,
+                              style: AppTheme.mono(context, size: 11.5),
                             ),
                           ],
                         ),
@@ -410,6 +456,8 @@ class _ClipCardState extends State<ClipCard> {
                 if (available && actions.canSaveToPhotos)
                   action(_ClipAction.photos, Icons.photo_library_outlined, 'In Fotos sichern'),
                 if (available) action(_ClipAction.share, Icons.ios_share_rounded, 'Teilen'),
+                action(_ClipAction.pin, item.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                    item.pinned ? 'Lösen' : 'Anheften'),
                 action(_ClipAction.delete, Icons.delete_outline_rounded, 'Löschen', tint: palette.danger),
               ],
             ),
@@ -421,75 +469,29 @@ class _ClipCardState extends State<ClipCard> {
   }
 }
 
-class _Leading extends StatelessWidget {
-  const _Leading({required this.item, required this.payload, required this.available});
-
-  final ClipItem item;
-  final String? payload;
-  final bool available;
+class _SelectMark extends StatelessWidget {
+  const _SelectMark({super.key, required this.selected});
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final palette = HomeClipPalette.of(context);
-    final color = palette.kind(item.kind);
-    final radius = BorderRadius.circular(13);
-    Widget tile;
-    if (item.kind == ClipKind.image && available && payload != null) {
-      tile = Hero(
-        tag: MediaViewerScreen.heroTag(item),
-        child: ClipRRect(
-          borderRadius: radius,
-          child: Image.file(
-            File(payload!),
-            width: 48,
-            height: 48,
-            fit: BoxFit.cover,
-            cacheWidth: 144,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => _iconTile(color, radius),
+    return SizedBox.square(
+      dimension: 48,
+      child: Center(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: selected ? scheme.primary : Colors.transparent,
+            border: Border.all(color: selected ? scheme.primary : palette.muted, width: 2),
           ),
-        ),
-      );
-    } else {
-      tile = _iconTile(color, radius);
-    }
-    if (available) return tile;
-    // Not downloaded yet: small cloud badge.
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Opacity(opacity: 0.7, child: tile),
-        Positioned(
-          right: -3,
-          bottom: -3,
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: palette.canvas,
-              shape: BoxShape.circle,
-              border: Border.all(color: palette.hairline),
-            ),
-            child: Icon(Icons.cloud_outlined, size: 11, color: palette.muted),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _iconTile(Color color, BorderRadius radius) {
-    final isLink = item.isText && looksLikeUrl(item.text ?? '');
-    return Container(
-      width: 48,
-      height: 48,
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [color.withValues(alpha: .22), color.withValues(alpha: .10)],
+          child: selected ? Icon(Icons.check_rounded, size: 17, color: scheme.onPrimary) : null,
         ),
       ),
-      child: Icon(isLink ? Icons.link_rounded : kindIcon(item.kind), size: 22, color: color),
     );
   }
 }

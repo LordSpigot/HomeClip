@@ -105,30 +105,31 @@ String appPage(String device) => '''${_head('HomeClip – $device')}
 </html>''';
 
 const webStyle = r'''
-:root{--canvas:#F3F4F8;--card:#fff;--ink:#14161C;--muted:#5E6472;--line:#DDE0E8;
---primary:#4F46E5;--on-primary:#fff;--cyan:#0E7EA8;--danger:#DC2626;--image:#C2700A;
---video:#D12E5C;--file:#0E7EA8;--text:#4F46E5;--shadow:0 6px 18px rgba(27,31,59,.06)}
-@media (prefers-color-scheme:dark){:root{--canvas:#050609;--card:#11131c;--ink:#ECEEF6;
---muted:#8F95A3;--line:#22252F;--primary:#A5B0FF;--on-primary:#0B1040;--danger:#FF6B6B;
---image:#F5B54C;--video:#F7769A;--file:#5EC8EE;--text:#A5B0FF;--shadow:none}}
+:root{--canvas:#FAFAFA;--card:#fff;--ink:#171717;--muted:#666;--line:#EBEBEB;
+--primary:#171717;--on-primary:#fff;--cyan:#0F8B74;--danger:#EE0000;--image:#AB570A;
+--video:#C41562;--file:#0F8B74;--text:#0070F3;
+--shadow:0 1px 1px rgba(0,0,0,.02),0 2px 2px rgba(0,0,0,.04)}
+@media (prefers-color-scheme:dark){:root{--canvas:#000;--card:#0A0A0A;--ink:#EDEDED;
+--muted:#A1A1A1;--line:#1F1F1F;--primary:#EDEDED;--on-primary:#0A0A0A;--danger:#FF4D4D;
+--image:#F5A623;--video:#F75F8F;--file:#50E3C2;--text:#52A8FF;--shadow:none}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0;background:var(--canvas);color:var(--ink);
-font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+font:15px/1.5 Geist,Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:-.01em}
 button,.button,input,textarea{font:inherit}
 .muted{color:var(--muted)}.small{font-size:13px;margin:4px 0 0}
-h1{margin:0;font-size:20px;letter-spacing:-.4px}h1 span{color:var(--primary)}
+h1{margin:0;font-size:20px;font-weight:600;letter-spacing:-.8px}h1 span{color:var(--muted)}
 .logo{width:40px;height:40px;flex:none}
-button,.button{border:0;border-radius:12px;padding:10px 16px;background:var(--primary);
-color:var(--on-primary);font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
-button.ghost,.button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line);font-weight:600}
+button,.button{border:0;border-radius:999px;padding:10px 18px;background:var(--primary);
+color:var(--on-primary);font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+button.ghost,.button.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line);font-weight:500}
 button:disabled{opacity:.5;cursor:default}
 .login{display:grid;place-items:center;min-height:100vh;padding:16px}
 .login-card{width:100%;max-width:360px;background:var(--card);border:1px solid var(--line);
-border-radius:24px;padding:28px;text-align:center;box-shadow:var(--shadow)}
+border-radius:12px;padding:28px;text-align:center;box-shadow:var(--shadow)}
 .login-card .logo{width:72px;height:72px;margin-bottom:12px}
 .login-card form{display:grid;gap:10px;margin-top:18px;text-align:left}
-.login-card input{padding:12px 14px;border-radius:12px;border:1px solid var(--line);
+.login-card input{padding:12px 14px;border-radius:8px;border:1px solid var(--line);
 background:var(--canvas);color:var(--ink);font-size:22px;letter-spacing:6px;text-align:center}
 .error{color:var(--danger);margin:0}
 .bar{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;
@@ -136,7 +137,7 @@ gap:12px;padding:12px max(16px,env(safe-area-inset-left));background:color-mix(i
 backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;min-width:0}
 .wrap{max-width:900px;margin:0 auto;padding:16px}
-.composer{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:var(--shadow)}
+.composer{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:var(--shadow)}
 .composer.drag{outline:2px dashed var(--primary)}
 .composer textarea{width:100%;resize:vertical;border:1px solid var(--line);border-radius:12px;
 padding:10px 12px;background:var(--canvas);color:var(--ink)}
@@ -151,7 +152,7 @@ border-radius:999px;font-weight:600}
 background:var(--card);color:var(--ink)}
 .list{display:grid;gap:8px}
 .row{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);
-border-radius:16px;padding:10px;box-shadow:var(--shadow);min-width:0}
+border-radius:12px;padding:10px;box-shadow:var(--shadow);min-width:0}
 .thumb{width:56px;height:56px;border-radius:12px;flex:none;display:grid;place-items:center;
 font-weight:800;font-size:12px;overflow:hidden;background:color-mix(in srgb,var(--k) 16%,transparent);color:var(--k);
 border:0;padding:0;cursor:default}

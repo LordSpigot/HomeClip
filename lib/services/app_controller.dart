@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
 
+import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,8 +24,10 @@ import 'keep_alive_service.dart';
 import 'notification_service.dart';
 import 'share_inbox_service.dart';
 import 'p2p_service.dart';
+import 'secure_codec.dart';
 import 'settings_service.dart';
 import 'storage_service.dart';
+import 'thumbnail_service.dart';
 import 'web_server_service.dart';
 
 /// Longest text entry HomeClip accepts (characters). Matches the limit of
@@ -59,6 +64,9 @@ class AppController extends ChangeNotifier {
   String? webError;
   bool get webRunning => _web?.running ?? false;
   String? get webPin => webRunning ? _web!.pin : null;
+
+  /// One-time "scan = logged in" address for the QR code (10 min valid).
+  String? webQuickLoginUrl(String url) => webRunning ? _web!.quickLoginUrl(url) : null;
   List<String> get webUrls {
     if (!webRunning) return const [];
     final addresses = p2p?.localAddresses ?? const <String>[];
@@ -273,19 +281,106 @@ class AppController extends ChangeNotifier {
   Future<void> addDroppedPaths(List<String> paths) async {
     final files = <SharedPayload>[];
     var folders = 0;
+    final folders = <String>[];
     for (final path in paths) {
       if (await FileSystemEntity.isDirectory(path)) {
-        folders++;
+        folders.add(path);
       } else {
         files.add(SharedPayload.file(path, p.basename(path), null));
       }
     }
     if (files.isNotEmpty) await importShared(files, verb: 'hinzugefügt');
-    if (folders > 0) {
-      _notices.add(folders == 1
-          ? 'Ordner werden nicht übernommen – bitte die Dateien darin ziehen.'
-          : '$folders Ordner übersprungen – bitte die Dateien darin ziehen.');
+    for (final folder in folders) {
+      try {
+        _notices.add(await addFolder(folder));
+      } catch (e) {
+        _notices.add('$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), ''));
+      }
     }
+  }
+
+  /// True while a folder is being packed into a ZIP (shown in the UI).
+  String? zipping;
+
+  /// Lets the user pick a folder and adds it as one ZIP entry.
+  Future<String?> pickFolder() async {
+    if (settings == null) return null;
+    final path = await FilePicker.getDirectoryPath(dialogTitle: 'Ordner für HomeClip wählen');
+    if (path == null) return null;
+    return addFolder(path);
+  }
+
+  /// Packs [folderPath] into "<Ordnername>.zip" (in a background isolate)
+  /// and adds that as a file entry. Photos/videos are stored uncompressed
+  /// (they do not get smaller), everything else is compressed.
+  Future<String> addFolder(String folderPath) async {
+    if (settings == null) throw StateError('HomeClip ist noch nicht eingerichtet.');
+    final dir = Directory(folderPath);
+    final name = p.basename(p.normalize(folderPath)).trim();
+    final zipName = '${name.isEmpty ? 'Ordner' : name}.zip';
+    try {
+      // Listing fails e.g. for Android folders the app may not read.
+      final any = await dir.list(recursive: true).any((e) => e is File);
+      if (!any) {
+        throw StateError(
+          'Im Ordner „$name“ sind keine Dateien, die HomeClip lesen darf. '
+          'Wähle stattdessen die Dateien darin aus.',
+        );
+      }
+    } on FileSystemException {
+      throw StateError(
+        'Auf den Ordner „$name“ darf HomeClip nicht zugreifen. '
+        'Wähle stattdessen die Dateien darin aus.',
+      );
+    }
+    final scratch = await storage.scratchDirectory();
+    final target = p.join(scratch.path, '${DateTime.now().microsecondsSinceEpoch}', zipName);
+    await Directory(p.dirname(target)).create(recursive: true);
+    zipping = name;
+    notifyListeners();
+    try {
+      await _zipInBackground(folderPath, target);
+      final size = await File(target).length();
+      await addFileFromPath(target, fileName: zipName, mimeType: 'application/zip', kind: ClipKind.file);
+      return 'Ordner „$name“ als ZIP hinzugefügt (${_formatBytes(size)})';
+    } finally {
+      zipping = null;
+      notifyListeners();
+      try {
+        await Directory(p.dirname(target)).delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _zipInBackground(String folder, String target) =>
+      Isolate.run(() => _zipFolder(folder, target));
+
+  static Future<void> _zipFolder(String folder, String target) async {
+    const stored = {'.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.gif', '.mp4', '.mov',
+      '.m4v', '.mkv', '.webm', '.zip', '.7z', '.rar', '.gz', '.mp3', '.m4a', '.aac'};
+    final encoder = ZipFileEncoder()..create(target);
+    try {
+      final root = Directory(folder);
+      await for (final entity in root.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final relative = p.relative(entity.path, from: folder).replaceAll(r'\', '/');
+        // Hidden system files (.DS_Store, Thumbs.db) are not worth sending.
+        final base = p.basename(relative);
+        if (base == '.DS_Store' || base.toLowerCase() == 'thumbs.db' || base == 'desktop.ini') continue;
+        final level = stored.contains(p.extension(base).toLowerCase())
+            ? ZipFileEncoder.store
+            : ZipFileEncoder.gzip;
+        await encoder.addFile(entity, relative, level);
+      }
+    } finally {
+      await encoder.close();
+    }
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).ceil()} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
 
   // ---- Automatic photo saving.
@@ -363,6 +458,9 @@ class AppController extends ChangeNotifier {
       settings = settings!.copyWith(deviceName: detectedDeviceName);
       await settingsService.save(settings!);
     }
+    try {
+      viewMode = await settingsService.loadViewMode().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     onStep?.call('Öffne Oberfläche');
 
     // Important on iOS: do NOT perform local-network operations before the
@@ -409,9 +507,27 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Public room label of the network key (diagnostics).
+  String get roomHash => p2p?.keys.roomHash ?? '…';
+
+  /// Argon2-derived network keys, cached per device (derivation takes
+  /// about a second on a phone, so it runs only once per key).
+  Future<NetworkKeys> _networkKeys(String networkKey) async {
+    final fingerprint = NetworkKeys.fingerprint(networkKey);
+    final cached = await settingsService.loadDerivedKey(fingerprint);
+    if (cached != null) return NetworkKeys.fromCipherKey(Uint8List.fromList(cached));
+    final keys = await NetworkKeys.derive(networkKey);
+    await settingsService.saveDerivedKey(fingerprint, keys.cipherKey);
+    return keys;
+  }
+
   Future<void> _startP2P() async {
     if (settings == null || p2p != null) return;
+    _scheduleCleanup();
+    final keys = await _networkKeys(settings!.networkKey);
+    if (settings == null || p2p != null) return;
     final service = P2PService(
+      keys: keys,
       settings: settings!,
       storage: storage,
       clock: clock!,
@@ -696,6 +812,88 @@ class AppController extends ChangeNotifier {
     unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
   }
 
+  /// Deletes several entries with one sync round.
+  Future<int> deleteItems(Iterable<ClipItem> items) async {
+    var count = 0;
+    for (final item in items) {
+      if (item.isDeleted) continue;
+      await storage.markDeleted(item.id, revisionHlc: clock!.tick().encode());
+      count++;
+    }
+    if (count > 0) {
+      _contentChanged();
+      unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+    }
+    return count;
+  }
+
+  /// Pin/unpin (synced; pinned entries stay on top and survive cleanup).
+  Future<void> setPinned(ClipItem item, bool pinned) async {
+    final current = storage.byId(item.id);
+    if (current == null || current.isDeleted || current.pinned == pinned) return;
+    await storage.upsertLocal(current.copyWith(
+      pinned: pinned,
+      revisionHlc: clock!.tick().encode(),
+    ));
+    _contentChanged();
+    unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+  }
+
+  StorageUsage get storageUsage => storage.usage;
+
+  /// A device with HomeClip 0.11 or older tried to connect (protocol 4).
+  String? get legacyPeerHost => p2p?.legacyPeerHost;
+
+  /// Video preview pictures (first frame), created on demand.
+  late final ThumbnailService thumbnails = ThumbnailService(storage);
+
+  // ---- Automatic cleanup ("nach 30 Tagen aufräumen").
+  Timer? _cleanupTimer;
+
+  /// Deletes unpinned entries older than the chosen number of days.
+  /// Returns how many were removed.
+  Future<int> runCleanup() async {
+    final days = settings?.cleanupDays ?? 0;
+    if (days <= 0 || clock == null) return 0;
+    final cutoff = DateTime.now().toUtc().subtract(Duration(days: days));
+    final old = storage.visibleItems
+        .where((i) => !i.pinned && i.createdAt.toUtc().isBefore(cutoff))
+        .toList();
+    final removed = await deleteItems(old);
+    if (removed > 0) {
+      _notices.add(removed == 1
+          ? '1 alter Eintrag aufgeräumt'
+          : '$removed alte Einträge aufgeräumt');
+    }
+    return removed;
+  }
+
+  void _scheduleCleanup() {
+    _cleanupTimer?.cancel();
+    if ((settings?.cleanupDays ?? 0) <= 0) return;
+    unawaited(runCleanup());
+    _cleanupTimer = Timer.periodic(const Duration(hours: 1), (_) => unawaited(runCleanup()));
+  }
+
+  Future<void> setCleanupDays(int days) async {
+    if (settings == null) return;
+    settings = settings!.copyWith(cleanupDays: days);
+    await settingsService.save(settings!);
+    p2p?.settings = settings!;
+    notifyListeners();
+    _scheduleCleanup();
+  }
+
+  // ---- List or gallery (grid) display, remembered per device.
+  String viewMode = 'list';
+
+  Future<void> setViewMode(String mode) async {
+    if (mode == viewMode) return;
+    viewMode = mode;
+    notifyListeners();
+    await settingsService.saveViewMode(mode);
+  }
+
   Future<void> downloadItem(ClipItem item) async {
     if (item.hasLocalPayload) return;
     final network = p2p;
@@ -741,6 +939,7 @@ class AppController extends ChangeNotifier {
   /// The app is being closed: the web server must not outlive it.
   Future<void> shutdown() async {
     _keepAliveTimer?.cancel();
+    _cleanupTimer?.cancel();
     await keepAlive.stop();
     _webWanted = false;
     await _web?.stop();
