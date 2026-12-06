@@ -133,7 +133,7 @@ void main() {
       home: HomeScreen(controller: controller),
     ));
     expect(find.byType(HomeClipWordmark), findsOneWidget);
-    expect(find.text('Deine Ablage ist leer'), findsOneWidget);
+    expect(find.text('Deine Ablage ist leer.'), findsOneWidget);
     expect(find.text('Hinzufügen'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

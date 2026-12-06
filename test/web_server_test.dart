@@ -117,4 +117,22 @@ void main() {
       throwsA(isA<SocketException>()),
     );
   });
+
+  test('QR quick-login code logs in once', () async {
+    final link = Uri.parse(server.quickLoginUrl('http://127.0.0.1:${server.port}'));
+    Future<HttpClientResponse> open() async {
+      final request = await client.getUrl(url(link.path));
+      request.followRedirects = false;
+      return request.close();
+    }
+
+    final first = await open();
+    await first.drain<void>();
+    expect(first.statusCode, HttpStatus.seeOther);
+    expect(first.cookies.any((c) => c.name == 'hc_session'), isTrue);
+
+    final again = await open();
+    expect(await utf8.decodeStream(again), contains('abgelaufen'));
+    expect(again.cookies.any((c) => c.name == 'hc_session'), isFalse);
+  });
 }

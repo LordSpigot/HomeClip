@@ -33,8 +33,8 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'branding'
 PLATFORM = OUT / 'platform'
 
-SPLASH_LIGHT = '#F3F4F8'
-SPLASH_DARK = '#050609'
+SPLASH_LIGHT = '#FAFAFA'
+SPLASH_DARK = '#000000'
 
 
 class Renderer:

@@ -50,7 +50,7 @@ void main() {
       return 'Hallo vom Android-Handy';
     }));
 
-    await tester.tap(find.byType(FloatingActionButton));
+    await tester.tap(find.byKey(const Key('homeclip-add')));
     await waitForSheet(tester, find.text('Zur Ablage hinzufügen'));
     await tester.pumpAndSettle();
     expect(readCount, 0,
@@ -75,7 +75,7 @@ void main() {
     final stalledRead = Completer<String?>();
     await tester.pumpWidget(screen(reader: () => stalledRead.future));
 
-    await tester.tap(find.byType(FloatingActionButton));
+    await tester.tap(find.byKey(const Key('homeclip-add')));
     await waitForSheet(tester, find.text('Zur Ablage hinzufügen'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Aus Zwischenablage'));

@@ -5,9 +5,37 @@
   </picture>
 </p>
 
-# HomeClip v0.11.1 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.13.0 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.13.0 – Design nach Vercel „Geist“
+
+Optik überarbeitet nach der Vercel-Beschreibung aus [awesome-design-md](https://github.com/VoltAgent/awesome-design-md) (`design-md/vercel/DESIGN.md`). Funktionen und Protokoll sind unverändert – 0.13 verbindet sich mit 0.12.
+
+- **Schrift:** Geist und Geist Mono (Vercel, SIL Open Font License) sind in der App eingebaut – keine Internetverbindung nötig. Überschriften mit 600 statt 700/800 und engerem Zeichenabstand. Technische Angaben – Größen, Uhrzeiten, Zähler, Abschnittsüberschriften, Tastenkürzel – stehen in Mono.
+- **Monochrom statt bunt:** Die Hauptaktion ist eine Pille in Textfarbe – weiß auf Schwarz bzw. schwarz auf Weiß („Hinzufügen“, Knöpfe, Schalter, gewählte Filter). Farbe gibt es nur, wo sie etwas bedeutet: Eintragsarten, Online-Status, Warnungen.
+- **Logo-Verlauf nur groß:** Violett→Cyan erscheint nur noch als weicher Hintergrund hinter dem Logo (leere Ablage, Einrichtung), nicht mehr auf Knöpfen und Abzeichen.
+- **Flächen:** Darkmode echtes Schwarz `#000` mit Karten `#0A0A0A` und Haarlinien `#1F1F1F`, ohne Schatten. Hell: `#FAFAFA` mit weißen Karten und ganz feinen, gestapelten Schatten. Kleinere, einheitliche Rundungen (Karten 12, Eingabefelder 8, Knöpfe als Pille).
+- **Details:** zweifarbiges Wortbild „Home**Clip**“, Filter als Tabs (gewählt = invertiert), Geräte-Anzeige in Mono, Browser-Zugang mit denselben Farben.
+
+## Neu in 0.12.0 – Protokoll 5, Galerie, Ordnung, neues Design
+
+> **Wichtig: alle Geräte gleichzeitig auf 0.12.0 aktualisieren.** Das neue Protokoll 5 ist nicht mit 0.11 kompatibel. Versucht ein altes Gerät sich zu verbinden, zeigt HomeClip oben einen Hinweis mit dessen Adresse. Netzwerkschlüssel und Einträge bleiben erhalten, es muss nichts neu eingerichtet werden.
+
+- **Schnellere Übertragung:** Dateiblöcke gehen binär statt als Base64-Text über das Netz (rund 25 % weniger Daten, kein Umwandeln je Block) und in größeren Stücken (512 KB statt 192 KB).
+- **Nur Änderungen syncen:** Jeder Abgleich schickt nur noch die Einträge, die sich seit dem letzten Abgleich mit diesem Gerät geändert haben. Nach einem App-Neustart gibt es einmal einen vollständigen Abgleich. Fehlgeschlagene automatische Downloads werden beim nächsten Abgleich erneut versucht.
+- **Stärkere Schlüsselableitung:** Der Netzwerkschlüssel wird mit **Argon2id** (19 MB, 2 Durchläufe) abgeleitet statt einfach gehasht. Kurze, selbst ausgedachte Schlüssel lassen sich so kaum noch durchprobieren. Die Berechnung dauert auf dem Handy etwa eine Sekunde und läuft nur einmal je Gerät (danach zwischengespeichert). Auch der öffentlich sichtbare Bonjour-Name verrät nichts mehr über den Schlüssel.
+- **Webserver per QR-Code:** *Als QR-Code zeigen* enthält jetzt einen Einmal-Anmeldecode: Handy scannt, Browser öffnet sich, du bist angemeldet (10 Minuten gültig, nur einmal). Die PIN selbst steht nie in einer Adresse.
+- **Ordnung:**
+  - **Anheften** (📌, im „…“-Menü): bleibt oben, wird auf allen Geräten angezeigt und nie automatisch gelöscht.
+  - **Automatisch aufräumen** (Einstellungen → Ordnung & Speicher): aus, 7, 30 oder 90 Tage. Standard: aus. Beim Einschalten fragt HomeClip vorher, wenn dadurch sofort etwas gelöscht würde.
+  - **Belegter Speicher** oben in der Liste und in den Einstellungen.
+  - **Mehrere Einträge auf einmal:** am Handy lange drücken, unter Windows „…“ → *Auswählen* (dann Strg+A, Entf). Löschen oder Anheften für alle, Löschen mit *Rückgängig*.
+- **Galerie-Ansicht:** Schalter oben rechts (Liste/Raster). Die Galerie zeigt Fotos und Videos als Raster, nach Tagen gruppiert. **Videos laufen direkt in HomeClip** (Abspielen/Pause, Spulen, Ton; Windows: Leertaste und Pfeiltasten). Videos haben jetzt **Vorschaubilder**. Nicht geladene Fotos und Videos werden beim Antippen erst geladen, dann geöffnet.
+- **Ordner senden:** *Hinzufügen → Ordner* (Windows auch per Drag & Drop). Der Ordner wird im Hintergrund als `Ordnername.zip` gepackt (Fotos/Videos unkomprimiert, Rest komprimiert) und als ein Eintrag übertragen. Android erlaubt Apps oft keinen Zugriff auf ganze Ordner – dann sagt HomeClip das, und du wählst die Dateien direkt.
+- **Neues Design:** echtes Schwarz im Darkmode (OLED: schwarze Pixel bleiben aus), flache dunkelgraue Karten statt Glas-Effekt und Unschärfe, Akzent Violett→Cyan wie im Logo (auch der *Hinzufügen*-Knopf). Der helle Modus ist neutraler und ruhiger. Auch der Browser-Zugang nutzt die neuen Farben.
+- Neue Plugins: `archive 4.7.1`, `video_player 2.14.1`, `video_player_win 3.3.1` (Windows), `fc_native_video_thumbnail 4.0.0`.
 
 ## Neu in 0.11.1 – Verbindungen selbst reparieren, zuverlässigerer Datei-Push
 
