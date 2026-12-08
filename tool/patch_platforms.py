@@ -30,6 +30,9 @@ BRANDING = Path(__file__).resolve().parent.parent / 'branding' / 'platform'
 APP_NAME = 'HomeClip'
 
 
+IOS_MIN = '16.0'
+
+
 def warn(message: str) -> None:
     print(f'WARNING: {message}')
 
@@ -528,6 +531,34 @@ if plist.exists():
         elif 'name="LaunchBackground"' not in sb:
             warn('iOS launch screen layout differs from the Flutter template; background not patched')
     print(f'iOS: branding applied ({copied} files: light/dark/tinted icon, launch image)')
+
+    # Minimum iOS 16: fc_native_video_thumbnail (video previews, 0.12+) is a
+    # Swift package that requires iOS 16; Flutter's generated plugin package
+    # inherits the app's deployment target, so the app must say 16 as well.
+    pbxproj = root / 'ios/Runner.xcodeproj/project.pbxproj'
+    if pbxproj.exists():
+        text = pbxproj.read_text(encoding='utf-8')
+        patched, count = re.subn(r'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;',
+                                 f'IPHONEOS_DEPLOYMENT_TARGET = {IOS_MIN};', text)
+        if count:
+            pbxproj.write_text(patched, encoding='utf-8')
+            print(f'iOS: deployment target {IOS_MIN} ({count} build configurations)')
+        else:
+            warn('iOS: IPHONEOS_DEPLOYMENT_TARGET not found in project.pbxproj')
+    podfile = root / 'ios/Podfile'
+    if podfile.exists():
+        pod = podfile.read_text(encoding='utf-8')
+        pod2 = re.sub(r"^#?\s*platform :ios, '[0-9.]+'", f"platform :ios, '{IOS_MIN}'", pod, flags=re.M)
+        if pod2 != pod:
+            podfile.write_text(pod2, encoding='utf-8')
+    info = root / 'ios/Flutter/AppFrameworkInfo.plist'
+    if info.exists():
+        with info.open('rb') as stream:
+            framework = plistlib.load(stream)
+        if 'MinimumOSVersion' in framework:
+            framework['MinimumOSVersion'] = IOS_MIN
+            with info.open('wb') as stream:
+                plistlib.dump(framework, stream)
 
 # ---------------------------------------------------------------- Windows --
 runner = root / 'windows/runner'
