@@ -35,16 +35,20 @@ runner_group = project.main_group['Runner']
 runner_group.new_file('Runner.entitlements') if runner_group
 
 # Target
-ext = project.new_target(:app_extension, 'ShareExtension', :ios, '15.0')
+ext = project.new_target(:app_extension, 'ShareExtension', :ios, '16.0')
 ext.add_file_references([swift_ref])
 ext.build_configurations.each do |config|
   s = config.build_settings
+  # Explicit name: otherwise the product is called just ".appex" and Xcode
+  # fails with "Multiple commands produce .../.appex".
+  s['PRODUCT_NAME'] = 'ShareExtension'
+  s['PRODUCT_MODULE_NAME'] = 'ShareExtension'
   s['PRODUCT_BUNDLE_IDENTIFIER'] = "#{bundle_id}.ShareExtension"
   s['INFOPLIST_FILE'] = 'ShareExtension/Info.plist'
   s['CODE_SIGN_ENTITLEMENTS'] = 'ShareExtension/ShareExtension.entitlements'
   s['SWIFT_VERSION'] = '5.0'
   s['TARGETED_DEVICE_FAMILY'] = '1,2'
-  s['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+  s['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
   # Must match the app's version, otherwise Xcode warns/rejects the bundle.
   s['MARKETING_VERSION'] = ENV.fetch('APP_VERSION', '1.0.0')
   s['CURRENT_PROJECT_VERSION'] = ENV.fetch('APP_BUILD', '1')
@@ -55,6 +59,9 @@ ext.build_configurations.each do |config|
   # Deliberately no Flutter/Pods xcconfig: the extension is plain Swift and
   # must not link the Flutter engine.
 end
+
+ext.product_reference.name = 'ShareExtension.appex'
+ext.product_reference.path = 'ShareExtension.appex'
 
 runner.build_configurations.each do |config|
   config.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Runner/Runner.entitlements'
