@@ -227,6 +227,21 @@ class SettingsScreen extends StatelessWidget {
                           ),
                         ),
                       ],
+                      if (controller.canCopyFiles) ...[
+                        const SizedBox(height: 8),
+                        const Divider(),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: settings.autoCopyFiles,
+                          onChanged: controller.setAutoCopyFiles,
+                          title: const Text('Empfangene Datei in die Zwischenablage'),
+                          subtitle: const Text(
+                            'Kommt ein einzelnes Bild bzw. eine einzelne Datei von einem anderen '
+                            'Gerät an, wird sie nach dem Laden gleich kopiert – einfach einfügen. '
+                            'Bei mehreren Dateien auf einmal nicht.',
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

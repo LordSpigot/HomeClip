@@ -109,6 +109,16 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                       ],
                     ),
                     actions: [
+                      if (actions.canCopy)
+                        IconButton(
+                          tooltip: 'Bild kopieren',
+                          icon: const Icon(Icons.copy_rounded),
+                          onPressed: () async {
+                            if (await actions.copy(context) && context.mounted) {
+                              ClipActions.notify(context, 'In die Zwischenablage kopiert');
+                            }
+                          },
+                        ),
                       if (actions.canSaveToPhotos)
                         IconButton(
                           tooltip: 'In Fotos sichern',
