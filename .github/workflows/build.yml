@@ -395,6 +395,9 @@ jobs:
         working-directory: generated
         run: flutter pub get
 
+      - name: Patch plugins (tray menu above the taskbar)
+        run: python tool/patch_plugins.py generated
+
       - name: Analyze generated Windows project
         working-directory: generated
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
@@ -517,6 +520,9 @@ jobs:
       - name: Install dependencies
         working-directory: generated
         run: flutter pub get
+
+      - name: Patch plugins (tray menu above the taskbar)
+        run: python tool/patch_plugins.py generated
 
       - name: Build Windows arm64 release
         working-directory: generated
