@@ -19,6 +19,7 @@ import 'battery_service.dart';
 import 'desktop_service.dart';
 import 'device_identity_service.dart';
 import 'export_service.dart';
+import 'file_clipboard_service.dart';
 import 'keep_alive_service.dart';
 import 'notification_service.dart';
 import 'share_inbox_service.dart';
@@ -801,6 +802,105 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// Text as text; pictures and files as the file itself (Windows: also as
+  /// picture), so it can be pasted with Strg+V / "Einfügen" right away.
+  Future<void> copyItem(ClipItem item) async {
+    if (item.isText) return copyText(item);
+    final current = storage.byId(item.id) ?? item;
+    final path = storage.payloadPath(current);
+    if (path == null) throw StateError('Die Datei ist noch nicht auf diesem Gerät.');
+    await FileClipboardService.copyFile(
+      path,
+      name: current.fileName,
+      mimeType: current.mimeType,
+      isImage: current.kind == ClipKind.image,
+    );
+  }
+
+  bool get canCopyFiles => FileClipboardService.supported;
+
+  /// "Laden"-Knopf: fetch the file and put it on the clipboard right away.
+  /// Returns whether it was copied (false where files cannot be copied).
+  Future<bool> downloadAndCopy(ClipItem item) async {
+    _autoCopied.add(item.id); // the automatic copy must not run twice
+    await downloadItem(item);
+    if (!FileClipboardService.supported) return false;
+    final latest = storage.byId(item.id) ?? item;
+    if (!latest.hasLocalPayload) return false;
+    await copyItem(latest);
+    return true;
+  }
+
+  // ---- Automatic copy of a single received file (0.13.1+).
+  final Set<String> _autoCopied = {};
+  String? _pendingAutoCopy;
+  Timer? _autoCopyTimer;
+
+  /// A file from another device is now on this device. If it is the newest
+  /// entry and arrived alone (not several files at once), copy it to the
+  /// clipboard. Phones do it when HomeClip is in the foreground.
+  void _maybeAutoCopy(ClipItem item) {
+    final current = settings;
+    if (current == null || !current.autoCopyFiles || item.isText) return;
+    if (!FileClipboardService.supported) return;
+    if (item.originDeviceId == current.deviceId) return;
+    final since = current.autoCopySince;
+    if (since != null && item.createdAt.isBefore(since)) return;
+    if (_autoCopied.contains(item.id)) return;
+    _pendingAutoCopy = item.id;
+    // Short pause: entries of a multi-file send arrive within moments, and
+    // the decision below must see all of them.
+    _autoCopyTimer?.cancel();
+    _autoCopyTimer = Timer(const Duration(milliseconds: 1200), () {
+      unawaited(_runAutoCopy());
+    });
+  }
+
+  static const _batchWindow = Duration(seconds: 8);
+
+  Future<void> _runAutoCopy() async {
+    final id = _pendingAutoCopy;
+    if (id == null || _disposed) return;
+    if (_inBackground && (Platform.isAndroid || Platform.isIOS)) return; // on resume
+    _pendingAutoCopy = null;
+    final item = storage.byId(id);
+    if (item == null || item.isDeleted || !item.hasLocalPayload) return;
+    if (_autoCopied.contains(id)) return;
+    final visible = storage.visibleItems;
+    // Something newer arrived meanwhile: that is what the user wants now.
+    if (visible.any((e) => e.id != id && e.createdAt.isAfter(item.createdAt))) return;
+    // Several files sent together (same device, within moments): no copy.
+    final siblings = visible.where((e) =>
+        e.id != id &&
+        !e.isText &&
+        e.originDeviceId == item.originDeviceId &&
+        e.createdAt.difference(item.createdAt).abs() <= _batchWindow);
+    if (siblings.isNotEmpty) return;
+    _autoCopied.add(id);
+    try {
+      await copyItem(item);
+      final what = item.kind == ClipKind.image
+          ? 'Bild'
+          : item.kind == ClipKind.video
+              ? 'Video'
+              : (item.fileName ?? 'Datei');
+      if (!_disposed) _notices.add('$what in die Zwischenablage kopiert');
+    } catch (e) {
+      debugPrint('HomeClip: auto copy failed: $e');
+    }
+  }
+
+  Future<void> setAutoCopyFiles(bool value) async {
+    if (settings == null) return;
+    settings = settings!.copyWith(
+      autoCopyFiles: value,
+      autoCopySince: value ? DateTime.now().toUtc() : null,
+    );
+    await settingsService.save(settings!);
+    p2p?.settings = settings!;
+    notifyListeners();
+  }
+
   Future<void> deleteItem(ClipItem item) async {
     await storage.markDeleted(
       item.id,
@@ -904,6 +1004,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> resumeNetworking() async {
     _inBackground = false;
+    if (_pendingAutoCopy != null) unawaited(_runAutoCopy());
     unawaited(_shareInbox?.check());
     // A transient startup failure (port/network/privacy) must be recoverable
     // just by reopening the app, without killing its process.
@@ -992,6 +1093,7 @@ class AppController extends ChangeNotifier {
   /// (Windows: Downloads\HomeClip, phones: photos to the gallery) unless
   /// another device already did. The claim is synced as [ClipItem.savedBy].
   void _onPayloadWritten(ClipItem item) {
+    _maybeAutoCopy(item);
     final current = settings;
     if (current == null || !current.autoSavePhotos) return;
     if (!ExportService.canAutoSave(item)) return;
@@ -1069,6 +1171,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _keepAliveTimer?.cancel();
+    _autoCopyTimer?.cancel();
     unawaited(keepAlive.stop());
     unawaited(battery.dispose());
     unawaited(_notices.close());

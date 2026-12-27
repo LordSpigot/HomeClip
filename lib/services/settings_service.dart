@@ -15,6 +15,8 @@ class AppSettings {
     this.autoSaveSince,
     this.notifyNewItems = true,
     this.cleanupDays = 0,
+    this.autoCopyFiles = true,
+    this.autoCopySince,
   });
 
   final String deviceId;
@@ -38,6 +40,14 @@ class AppSettings {
   /// Pinned entries are never removed.
   final int cleanupDays;
 
+  /// Copy a single file received from another device to the clipboard as
+  /// soon as it is on this device (0.13.1+). Several files at once: no.
+  final bool autoCopyFiles;
+
+  /// Only files created after this moment are copied automatically, so the
+  /// old history downloaded on a new device never ends up in the clipboard.
+  final DateTime? autoCopySince;
+
   static const cleanupChoices = [0, 7, 30, 90];
 
   AppSettings copyWith({
@@ -49,6 +59,8 @@ class AppSettings {
     DateTime? autoSaveSince,
     bool? notifyNewItems,
     int? cleanupDays,
+    bool? autoCopyFiles,
+    DateTime? autoCopySince,
   }) =>
       AppSettings(
         deviceId: deviceId,
@@ -60,6 +72,8 @@ class AppSettings {
         autoSaveSince: autoSaveSince ?? this.autoSaveSince,
         notifyNewItems: notifyNewItems ?? this.notifyNewItems,
         cleanupDays: cleanupDays ?? this.cleanupDays,
+        autoCopyFiles: autoCopyFiles ?? this.autoCopyFiles,
+        autoCopySince: autoCopySince ?? this.autoCopySince,
       );
 }
 
@@ -73,6 +87,8 @@ class SettingsService {
   static const _autoSaveSinceKey = 'auto_save_since_ms';
   static const _notifyKey = 'notify_new_items';
   static const _cleanupKey = 'cleanup_days';
+  static const _autoCopyKey = 'auto_copy_files';
+  static const _autoCopySinceKey = 'auto_copy_since_ms';
   static const _derivedKeyKey = 'network_key_argon2';
   static const _derivedForKey = 'network_key_argon2_for';
   static const _viewModeKey = 'view_mode';
@@ -103,6 +119,13 @@ class SettingsService {
       await _prefs.setInt(_autoSaveSinceKey, sinceMs);
     }
 
+    final autoCopy = await _prefs.getBool(_autoCopyKey) ?? true;
+    var copySinceMs = await _prefs.getInt(_autoCopySinceKey);
+    if (copySinceMs == null) {
+      copySinceMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await _prefs.setInt(_autoCopySinceKey, copySinceMs);
+    }
+
     return AppSettings(
       deviceId: deviceId,
       deviceName: name,
@@ -113,6 +136,8 @@ class SettingsService {
       autoSaveSince: DateTime.fromMillisecondsSinceEpoch(sinceMs, isUtc: true),
       notifyNewItems: notify,
       cleanupDays: AppSettings.cleanupChoices.contains(cleanup) ? cleanup : 0,
+      autoCopyFiles: autoCopy,
+      autoCopySince: DateTime.fromMillisecondsSinceEpoch(copySinceMs, isUtc: true),
     );
   }
 
@@ -138,6 +163,11 @@ class SettingsService {
     await _prefs.setBool(_autoSaveKey, settings.autoSavePhotos);
     await _prefs.setBool(_notifyKey, settings.notifyNewItems);
     await _prefs.setInt(_cleanupKey, settings.cleanupDays);
+    await _prefs.setBool(_autoCopyKey, settings.autoCopyFiles);
+    final copySince = settings.autoCopySince;
+    if (copySince != null) {
+      await _prefs.setInt(_autoCopySinceKey, copySince.millisecondsSinceEpoch);
+    }
     final since = settings.autoSaveSince;
     if (since != null) {
       await _prefs.setInt(_autoSaveSinceKey, since.millisecondsSinceEpoch);
