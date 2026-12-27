@@ -5,9 +5,31 @@
   </picture>
 </p>
 
-# HomeClip v0.13.0 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.14.0 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.14.0 – Bilder und Dateien kopieren
+
+- Der Knopf rechts an einem Eintrag kopiert jetzt auch Bilder und Dateien in die
+  Zwischenablage (vorher: Speichern). Noch nicht geladen? Dann heißt er
+  „Laden und kopieren“ und macht beides in einem Schritt. „Speichern unter …“
+  bleibt im Menü (⋯ / Rechtsklick), im Bildbetrachter gibt es zusätzlich „Bild kopieren“.
+- Automatisch: Kommt ein **einzelnes** Bild bzw. eine einzelne Datei von einem anderen
+  Gerät an, wird sie nach dem automatischen Laden gleich in die Zwischenablage
+  kopiert – auch wenn HomeClip erst später geöffnet wird. Mehrere Dateien auf einmal
+  werden nicht kopiert. Abschaltbar unter Einstellungen → Automatischer Dateisync.
+- Windows: Datei als Datei (Strg+V im Explorer) und Bilder zusätzlich als Bild
+  (Paint, Word, WhatsApp …). Android: über HomeClips FileProvider. iPhone: bis 100 MB.
+
+## Neu in 0.13.1 – Tray-Menü über der Taskleiste
+
+- Windows: Das Tray-Menü (Rechtsklick aufs HomeClip-Symbol) öffnet sich jetzt immer
+  vollständig oberhalb der Taskleiste, „Beenden“ wird nicht mehr verdeckt – egal ob
+  die Taskleiste unten, oben oder seitlich ist und bei jeder Skalierung.
+- Umsetzung: `tool/patch_plugins.py` passt nach `flutter pub get` das Plugin
+  `tray_manager` an (TPM_WORKAREA + Begrenzung auf den Arbeitsbereich des Monitors).
+  Der Workflow ruft das Skript in beiden Windows-Jobs (x64 und arm64) auf.
 
 ## Neu in 0.13.0 – Design nach Vercel „Geist“
 
@@ -17,6 +39,8 @@ Optik überarbeitet nach der Vercel-Beschreibung aus [awesome-design-md](https:/
 - **Monochrom statt bunt:** Die Hauptaktion ist eine Pille in Textfarbe – weiß auf Schwarz bzw. schwarz auf Weiß („Hinzufügen“, Knöpfe, Schalter, gewählte Filter). Farbe gibt es nur, wo sie etwas bedeutet: Eintragsarten, Online-Status, Warnungen.
 - **Logo-Verlauf nur groß:** Violett→Cyan erscheint nur noch als weicher Hintergrund hinter dem Logo (leere Ablage, Einrichtung), nicht mehr auf Knöpfen und Abzeichen.
 - **Flächen:** Darkmode echtes Schwarz `#000` mit Karten `#0A0A0A` und Haarlinien `#1F1F1F`, ohne Schatten. Hell: `#FAFAFA` mit weißen Karten und ganz feinen, gestapelten Schatten. Kleinere, einheitliche Rundungen (Karten 12, Eingabefelder 8, Knöpfe als Pille).
+- **iPhone: jetzt mindestens iOS 16** (vorher 15). Das Plugin für Video-Vorschaubilder verlangt iOS 16. Betroffen sind nur iPhone 6s/7/SE (1. Gen.), die bei iOS 15 stehen bleiben.
+- **iOS-Teilen-Erweiterung:** fester Produktname `ShareExtension.appex` (behebt „Multiple commands produce …/.appex“).
 - **Details:** zweifarbiges Wortbild „Home**Clip**“, Filter als Tabs (gewählt = invertiert), Geräte-Anzeige in Mono, Browser-Zugang mit denselben Farben.
 
 ## Neu in 0.12.0 – Protokoll 5, Galerie, Ordnung, neues Design
