@@ -32,6 +32,144 @@ APP_NAME = 'HomeClip'
 
 IOS_MIN = '16.0'
 
+WINDOWS_CLIPBOARD_HELPERS = r"""
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <shlobj.h>
+
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+// HomeClip: clipboard for received files and pictures (0.13.1+).
+namespace {
+
+std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_homeclip_clipboard;
+
+bool HomeClipSetClipboard(UINT format, const void* data, size_t size) {
+  HGLOBAL memory = ::GlobalAlloc(GMEM_MOVEABLE, size);
+  if (memory == nullptr) return false;
+  void* target = ::GlobalLock(memory);
+  if (target == nullptr) {
+    ::GlobalFree(memory);
+    return false;
+  }
+  std::memcpy(target, data, size);
+  ::GlobalUnlock(memory);
+  if (::SetClipboardData(format, memory) == nullptr) {
+    ::GlobalFree(memory);
+    return false;
+  }
+  return true;  // the clipboard owns the memory now
+}
+
+std::wstring HomeClipWide(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  const int length = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+  std::wstring wide(static_cast<size_t>(length), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                        wide.data(), length);
+  return wide;
+}
+
+const flutter::EncodableValue* HomeClipArg(const flutter::EncodableMap& args, const char* key) {
+  const auto it = args.find(flutter::EncodableValue(std::string(key)));
+  return it == args.end() ? nullptr : &it->second;
+}
+
+// Returns an empty string on success, otherwise a message for the user.
+std::string HomeClipCopyToClipboard(HWND owner, const flutter::EncodableMap& args) {
+  const auto* path_value = HomeClipArg(args, "path");
+  const auto* path = path_value ? std::get_if<std::string>(path_value) : nullptr;
+  if (path == nullptr || path->empty()) return "Kein Dateipfad";
+  const auto* dib_value = HomeClipArg(args, "dib");
+  const auto* dib = dib_value ? std::get_if<std::vector<uint8_t>>(dib_value) : nullptr;
+  const auto* png_value = HomeClipArg(args, "png");
+  const auto* png = png_value ? std::get_if<std::vector<uint8_t>>(png_value) : nullptr;
+
+  // Another program may hold the clipboard for a moment.
+  bool opened = false;
+  for (int attempt = 0; attempt < 20 && !opened; ++attempt) {
+    opened = ::OpenClipboard(owner) != FALSE;
+    if (!opened) ::Sleep(25);
+  }
+  if (!opened) return "Die Zwischenablage ist gerade von einem anderen Programm belegt";
+  ::EmptyClipboard();
+
+  // File: DROPFILES header + double-NUL terminated wide path list.
+  const std::wstring wide = HomeClipWide(*path);
+  std::vector<uint8_t> drop(sizeof(DROPFILES) + (wide.size() + 2) * sizeof(wchar_t), 0);
+  auto* header = reinterpret_cast<DROPFILES*>(drop.data());
+  header->pFiles = sizeof(DROPFILES);
+  header->fWide = TRUE;
+  std::memcpy(drop.data() + sizeof(DROPFILES), wide.c_str(), wide.size() * sizeof(wchar_t));
+  bool ok = HomeClipSetClipboard(CF_HDROP, drop.data(), drop.size());
+  const DWORD copy_effect = 1;  // DROPEFFECT_COPY: Explorer copies, never moves
+  HomeClipSetClipboard(::RegisterClipboardFormatW(L"Preferred DropEffect"),
+                       &copy_effect, sizeof(copy_effect));
+
+  // Picture: bitmap for Paint/Office/messengers, PNG for apps that prefer it.
+  if (dib != nullptr && !dib->empty()) {
+    ok = HomeClipSetClipboard(CF_DIB, dib->data(), dib->size()) && ok;
+  }
+  if (png != nullptr && !png->empty()) {
+    HomeClipSetClipboard(::RegisterClipboardFormatW(L"PNG"), png->data(), png->size());
+  }
+  ::CloseClipboard();
+  return ok ? std::string() : std::string("Die Zwischenablage konnte nicht gesetzt werden");
+}
+
+}  // namespace
+"""
+
+IOS_CLIPBOARD = """
+/// HomeClip: puts a received file/picture on the pasteboard (0.13.1+).
+final class HomeClipClipboard: NSObject, FlutterPlugin {
+  static func register(with registrar: FlutterPluginRegistrar) {
+    let channel = FlutterMethodChannel(name: "homeclip/clipboard", binaryMessenger: registrar.messenger())
+    registrar.addMethodCallDelegate(HomeClipClipboard(), channel: channel)
+  }
+
+  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "copyFile",
+          let args = call.arguments as? [String: Any],
+          let path = args["path"] as? String else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    let name = args["name"] as? String
+    DispatchQueue.global(qos: .userInitiated).async {
+      do {
+        let url = URL(fileURLWithPath: path)
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let ext = ((name ?? "") as NSString).pathExtension.isEmpty
+          ? url.pathExtension : ((name ?? "") as NSString).pathExtension
+        let type = UTType(filenameExtension: ext) ?? .data
+        var item: [String: Any] = [type.identifier: data]
+        // Pictures in other formats (HEIC, WebP ...) also as JPEG, which
+        // every app can paste.
+        if type.conforms(to: .image), !type.conforms(to: .jpeg), !type.conforms(to: .png),
+           let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.92) {
+          item[UTType.jpeg.identifier] = jpeg
+        }
+        DispatchQueue.main.async {
+          UIPasteboard.general.setItems([item], options: [:])
+          result(true)
+        }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "clipboard", message: error.localizedDescription, details: nil))
+        }
+      }
+    }
+  }
+}
+"""
+
 
 def warn(message: str) -> None:
     print(f'WARNING: {message}')
@@ -146,6 +284,8 @@ if manifest.exists():
                 gradle_text = gradle_text.rstrip() + (
                     '\n\ndependencies {\n'
                     '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n'
+                    '    // FileProvider for "copy file to clipboard".\n'
+                    '    implementation("androidx.core:core:1.13.1")\n'
                     '}\n'
                 )
             else:
@@ -170,6 +310,8 @@ if manifest.exists():
         activity.write_text(f"""package {package}
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -179,6 +321,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import androidx.core.content.FileProvider
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -203,6 +346,49 @@ class MainActivity : FlutterActivity() {{
             }}
         }}
         handleShareIntent(intent)
+        // HomeClip: put a received file/picture on the clipboard (content://
+        // URI of a copy in cache/clipboard, served by HomeClip's FileProvider).
+        MethodChannel(messenger, "homeclip/clipboard")
+            .setMethodCallHandler {{ call, result ->
+                if (call.method != "copyFile") {{
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }}
+                val path = call.argument<String>("path")
+                val name = call.argument<String>("name")
+                val mime = call.argument<String>("mime")
+                if (path == null) {{
+                    result.error("clipboard", "Kein Pfad", null)
+                    return@setMethodCallHandler
+                }}
+                Thread {{
+                    try {{
+                        val source = File(path)
+                        val dir = File(cacheDir, "clipboard")
+                        dir.deleteRecursively()
+                        dir.mkdirs()
+                        val safe = (name ?: source.name)
+                            .substringAfterLast('/')
+                            .map {{ c -> if (c < ' ' || "\\\\/:*?\\"<>|".indexOf(c) >= 0) '_' else c }}.joinToString("")
+                            .ifBlank {{ "Datei" }}
+                        val target = File(dir, safe)
+                        source.copyTo(target, overwrite = true)
+                        val uri = FileProvider.getUriForFile(this, "$packageName.homeclip.clipboard", target)
+                        val type = if (mime.isNullOrBlank()) (contentResolver.getType(uri) ?: "application/octet-stream") else mime
+                        runOnUiThread {{
+                            try {{
+                                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData(safe, arrayOf(type), ClipData.Item(uri)))
+                                result.success(true)
+                            }} catch (e: Exception) {{
+                                result.error("clipboard", e.message, null)
+                            }}
+                        }}
+                    }} catch (e: Exception) {{
+                        runOnUiThread {{ result.error("clipboard", e.message, null) }}
+                    }}
+                }}.start()
+            }}
         // HomeClip: exact remaining charge time (Android 9+), -1 if unknown.
         MethodChannel(messenger, "homeclip/battery")
             .setMethodCallHandler {{ call, result ->
@@ -334,6 +520,15 @@ class MainActivity : FlutterActivity() {{
     }}
 }}
 """, encoding='utf-8')
+        # Own subclass: the manifest merger would otherwise merge this
+        # provider with any plugin that also declares the plain FileProvider.
+        (activity.parent / 'HomeClipFileProvider.kt').write_text(
+            f'package {package}\n\n'
+            'import androidx.core.content.FileProvider\n\n'
+            '/** HomeClip: serves files copied to the clipboard (cache/clipboard). */\n'
+            'class HomeClipFileProvider : FileProvider()\n',
+            encoding='utf-8',
+        )
         (activity.parent / 'HomeClipKeepAliveService.kt').write_text(f"""package {package}
 
 import android.app.Notification
@@ -452,6 +647,31 @@ class HomeClipKeepAliveService : Service() {{
                 manifest_text = manifest_text.replace('        </activity>', share_filters, 1)
             else:
                 warn('Android: </activity> not found, share target not added')
+        if 'homeclip.clipboard' not in manifest_text:
+            manifest_text = manifest_text.replace(
+                '    </application>',
+                '        <!-- HomeClip: files/pictures copied to the clipboard. -->\n'
+                '        <provider\n'
+                '            android:name=".HomeClipFileProvider"\n'
+                '            android:authorities="${applicationId}.homeclip.clipboard"\n'
+                '            android:exported="false"\n'
+                '            android:grantUriPermissions="true">\n'
+                '            <meta-data\n'
+                '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+                '                android:resource="@xml/homeclip_clipboard_paths" />\n'
+                '        </provider>\n'
+                '    </application>',
+                1,
+            )
+            xml_dir = root / 'android/app/src/main/res/xml'
+            xml_dir.mkdir(parents=True, exist_ok=True)
+            (xml_dir / 'homeclip_clipboard_paths.xml').write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<paths>\n'
+                '    <cache-path name="clipboard" path="clipboard/" />\n'
+                '</paths>\n',
+                encoding='utf-8',
+            )
         if 'HomeClipKeepAliveService' not in manifest_text:
             manifest_text = manifest_text.replace(
                 '    </application>',
@@ -559,6 +779,32 @@ if plist.exists():
             framework['MinimumOSVersion'] = IOS_MIN
             with info.open('wb') as stream:
                 plistlib.dump(framework, stream)
+
+    # Clipboard channel "homeclip/clipboard" (lib/services/file_clipboard_service.dart):
+    # a small plugin class appended to AppDelegate.swift and registered next to
+    # the generated plugins - works with the classic and the UIScene template.
+    delegate = root / 'ios/Runner/AppDelegate.swift'
+    if delegate.exists():
+        swift = delegate.read_text(encoding='utf-8')
+        if 'HomeClipClipboard' not in swift:
+            match = re.search(r'^([ \t]*)GeneratedPluginRegistrant\.register\(with: ([^)\n]+)\)[ \t]*$', swift, re.M)
+            if match is None or 'import UIKit' not in swift:
+                warn('iOS: AppDelegate.swift differs from the template, clipboard channel skipped')
+            else:
+                indent, registry = match.group(1), match.group(2).strip()
+                registration = (
+                    f'{match.group(0)}\n'
+                    f'{indent}if let registrar = {registry}.registrar(forPlugin: "HomeClipClipboard") {{\n'
+                    f'{indent}  HomeClipClipboard.register(with: registrar)\n'
+                    f'{indent}}}'
+                )
+                swift = swift[:match.start()] + registration + swift[match.end():]
+                swift = swift.replace('import UIKit', 'import UIKit\nimport UniformTypeIdentifiers', 1)
+                swift = swift.rstrip() + '\n' + IOS_CLIPBOARD
+                delegate.write_text(swift, encoding='utf-8')
+                print('iOS: clipboard channel for files/pictures added')
+    else:
+        warn('iOS: AppDelegate.swift not found, clipboard channel skipped')
 
 # ---------------------------------------------------------------- Windows --
 runner = root / 'windows/runner'
@@ -681,6 +927,49 @@ if runner.exists():
         '    }\n'
         '  });\n',
         'Windows start minimized to tray',
+    )
+    # Clipboard channel "homeclip/clipboard": the file as CF_HDROP (Explorer
+    # pastes the file) plus, for pictures, CF_DIB + "PNG" prepared in Dart
+    # (lib/services/file_clipboard_service.dart).
+    flutter_window = runner / 'flutter_window.cpp'
+    patch_text(
+        flutter_window,
+        '#include "flutter/generated_plugin_registrant.h"\n',
+        '#include "flutter/generated_plugin_registrant.h"\n'
+        + WINDOWS_CLIPBOARD_HELPERS,
+        'Windows clipboard helpers',
+    )
+    patch_text(
+        flutter_window,
+        '  RegisterPlugins(flutter_controller_->engine());\n',
+        '  RegisterPlugins(flutter_controller_->engine());\n'
+        '  // HomeClip: copy received files/pictures to the clipboard.\n'
+        '  g_homeclip_clipboard = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(\n'
+        '      flutter_controller_->engine()->messenger(), "homeclip/clipboard",\n'
+        '      &flutter::StandardMethodCodec::GetInstance());\n'
+        '  g_homeclip_clipboard->SetMethodCallHandler(\n'
+        '      [this](const flutter::MethodCall<flutter::EncodableValue>& call,\n'
+        '             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {\n'
+        '        const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());\n'
+        '        if (call.method_name() != "copyFile" || args == nullptr) {\n'
+        '          result->NotImplemented();\n'
+        '          return;\n'
+        '        }\n'
+        '        const std::string error = HomeClipCopyToClipboard(GetHandle(), *args);\n'
+        '        if (error.empty()) {\n'
+        '          result->Success(flutter::EncodableValue(true));\n'
+        '        } else {\n'
+        '          result->Error("clipboard", error);\n'
+        '        }\n'
+        '      });\n',
+        'Windows clipboard channel',
+    )
+    patch_text(
+        flutter_window,
+        'void FlutterWindow::OnDestroy() {\n',
+        'void FlutterWindow::OnDestroy() {\n'
+        '  g_homeclip_clipboard.reset();\n',
+        'Windows clipboard channel cleanup',
     )
     print(f'Windows: branding applied ({copied} files: light + dark app icon), title "{APP_NAME}", min size 380x560, single instance')
 
