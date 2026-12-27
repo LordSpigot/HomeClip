@@ -183,11 +183,16 @@ class _ClipCardState extends State<ClipCard> {
         ),
       );
     }
+    final canCopyFiles = widget.controller.canCopyFiles;
+    final copyTip = item.kind == ClipKind.image ? 'Bild kopieren' : 'Datei kopieren';
     final (IconData icon, String tip, _ClipAction action) = item.isText
         ? (Icons.copy_rounded, 'Text kopieren', _ClipAction.copy)
         : !available
-            ? (Icons.cloud_download_outlined, 'Auf dieses Gerät laden', _ClipAction.download)
-            : (Icons.save_alt_rounded, 'Datei speichern', _ClipAction.save);
+            ? (Icons.cloud_download_outlined,
+                canCopyFiles ? 'Laden und kopieren' : 'Auf dieses Gerät laden', _ClipAction.download)
+            : canCopyFiles
+                ? (Icons.copy_rounded, copyTip, _ClipAction.copy)
+                : (Icons.save_alt_rounded, 'Datei speichern', _ClipAction.save);
     return IconButton(
       tooltip: tip,
       onPressed: () => _run(action),
@@ -217,9 +222,10 @@ class _ClipCardState extends State<ClipCard> {
         );
     final actions = _actions;
     return [
-      if (item.isText) entry(_ClipAction.copy, Icons.copy_rounded, 'Kopieren'),
+      if (actions.canCopy) entry(_ClipAction.copy, Icons.copy_rounded, 'Kopieren'),
       if (!item.isText && !available)
-        entry(_ClipAction.download, Icons.cloud_download_outlined, 'Auf dieses Gerät laden'),
+        entry(_ClipAction.download, Icons.cloud_download_outlined,
+            widget.controller.canCopyFiles ? 'Laden und kopieren' : 'Auf dieses Gerät laden'),
       if (!item.isText && available) entry(_ClipAction.save, Icons.save_alt_rounded, 'Speichern unter …'),
       if (available && actions.canSaveToPhotos)
         entry(_ClipAction.photos, Icons.photo_library_outlined, 'In Fotos sichern'),
@@ -451,7 +457,10 @@ class _ClipCardState extends State<ClipCard> {
                 ],
                 const SizedBox(height: 10),
                 if (!available)
-                  action(_ClipAction.download, Icons.cloud_download_outlined, 'Auf dieses Gerät laden'),
+                  action(_ClipAction.download, Icons.cloud_download_outlined,
+                      widget.controller.canCopyFiles ? 'Laden und kopieren' : 'Auf dieses Gerät laden'),
+                if (available && actions.canCopy)
+                  action(_ClipAction.copy, Icons.copy_rounded, 'Kopieren'),
                 if (available) action(_ClipAction.save, Icons.save_alt_rounded, 'Speichern unter …'),
                 if (available && actions.canSaveToPhotos)
                   action(_ClipAction.photos, Icons.photo_library_outlined, 'In Fotos sichern'),

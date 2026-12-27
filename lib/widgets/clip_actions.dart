@@ -63,19 +63,29 @@ class ClipActions {
     return null;
   }
 
+  /// Texts, pictures and files (where the platform can hold files).
+  bool get canCopy => item.isText || (isAvailable && controller.canCopyFiles);
+
   Future<bool> copy(BuildContext context) async {
     var ok = false;
     await _guard(context, () async {
-      await controller.copyText(item);
+      await controller.copyItem(item);
       await HapticFeedback.lightImpact();
       ok = true;
     });
     return ok;
   }
 
-  Future<void> download(BuildContext context) => _guard(context, () async {
-        await controller.downloadItem(item);
-        if (context.mounted) notify(context, 'Auf dieses Gerät geladen');
+  /// Loads the file and copies it to the clipboard in one go.
+  Future<void> download(BuildContext context, {bool copy = true}) => _guard(context, () async {
+        if (!copy) {
+          await controller.downloadItem(item);
+          return;
+        }
+        final copied = await controller.downloadAndCopy(item);
+        if (context.mounted) {
+          notify(context, copied ? 'Geladen und in die Zwischenablage kopiert' : 'Auf dieses Gerät geladen');
+        }
       });
 
   Future<void> saveAs(BuildContext context) => _guard(context, () async {

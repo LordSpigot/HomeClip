@@ -15,7 +15,7 @@ import 'format.dart';
 Future<bool> openMedia(BuildContext context, AppController controller, ClipItem item) async {
   var actions = ClipActions(controller, item);
   if (!actions.isAvailable) {
-    await actions.download(context);
+    await actions.download(context, copy: false);
     final fresh = controller.storage.byId(item.id);
     if (fresh == null || !context.mounted) return false;
     item = fresh;
