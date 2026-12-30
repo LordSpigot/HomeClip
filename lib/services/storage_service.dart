@@ -266,6 +266,8 @@ class StorageService {
           sha256: incoming.sha256 ?? existing.sha256,
           savedBy: incoming.savedBy ?? existing.savedBy,
           savedByName: incoming.savedByName ?? existing.savedByName,
+          copiedBy: incoming.copiedBy ?? existing.copiedBy,
+          copiedByName: incoming.copiedByName ?? existing.copiedByName,
           pinned: incoming.pinned,
         );
       }

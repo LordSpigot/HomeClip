@@ -200,6 +200,10 @@ class AppController extends ChangeNotifier {
   }
 
   void _onNewRemoteItems(List<ClipItem> added) {
+    // Texts and links are complete with their metadata: clipboard right away.
+    for (final item in added) {
+      if (item.isText) _maybeAutoCopy(item);
+    }
     final current = settings;
     if (current == null || !current.notifyNewItems || _inFront) return;
     // The first sync with a new device brings its whole history: only
@@ -429,6 +433,22 @@ class AppController extends ChangeNotifier {
     await p2p?.syncNow();
   }
 
+  /// Sync button / F5 (0.15+): reconnects first, so one tap is enough.
+  Future<String> syncInteractive() async {
+    if (p2p == null) await startNetworkingAfterUi();
+    final network = p2p;
+    if (network == null) {
+      throw StateError(lastError ?? 'HomeClip-Netzwerk ist nicht gestartet.');
+    }
+    try {
+      return await network.syncInteractive().timeout(const Duration(seconds: 25));
+    } on TimeoutException {
+      return 'Synchronisierung läuft im Hintergrund weiter.';
+    } finally {
+      _contentChanged();
+    }
+  }
+
   ThemeMode get themeMode => switch (settings?.themeMode) {
         'light' => ThemeMode.light,
         'dark' => ThemeMode.dark,
@@ -533,12 +553,14 @@ class AppController extends ChangeNotifier {
       onChanged: _notifySoon,
       batterySnapshot: () => battery.latest,
       onPeerBattery: _onPeerBattery,
+      onPeersRemembered: (peers) => unawaited(settingsService.saveKnownPeers(peers)),
     );
     battery.onChanged = (_) => _notifySoon();
     battery.start();
     p2p = service;
     try {
       service.seedManualTargets(await settingsService.loadManualEndpoints());
+      service.seedRememberedPeers(await settingsService.loadKnownPeers());
       await service.start();
       lastError = null;
     } catch (e) {
@@ -819,6 +841,56 @@ class AppController extends ChangeNotifier {
 
   bool get canCopyFiles => FileClipboardService.supported;
 
+  static final _linkPattern = RegExp(r'^(https?://|www\.)[^\s]+$', caseSensitive: false);
+
+  /// The link if the entry is a single web address (0.15+), else null.
+  static String? linkOf(ClipItem item) {
+    final text = item.text?.trim();
+    if (!item.isText || text == null || text.length > 4000) return null;
+    if (!_linkPattern.hasMatch(text)) return null;
+    return text.toLowerCase().startsWith('www.') ? 'https://$text' : text;
+  }
+
+  Future<void> openLink(ClipItem item) async {
+    final url = linkOf(item);
+    if (url == null) throw StateError('Kein Link');
+    await FileClipboardService.openUrl(url);
+  }
+
+  /// Windows (0.15+): a picture or files in the clipboard are added right
+  /// away. Returns what was added, or null when the clipboard holds only
+  /// text (then the usual question appears).
+  Future<String?> addFromSystemClipboard() async {
+    if (!Platform.isWindows || settings == null) return null;
+    ClipboardContent? content;
+    try {
+      content = await FileClipboardService.readWindows().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      return null;
+    }
+    if (content == null) return null;
+    if (content.files.isNotEmpty) {
+      await addDroppedPaths(content.files);
+      final n = content.files.length;
+      return n == 1 ? 'Datei aus der Zwischenablage hinzugefügt' : '$n Dateien aus der Zwischenablage hinzugefügt';
+    }
+    final png = content.png;
+    if (png == null) return null;
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final name = 'Bild ${now.year}-${two(now.month)}-${two(now.day)} '
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}.png';
+    final temp = await Directory.systemTemp.createTemp('homeclip-paste');
+    try {
+      final file = File('${temp.path}${Platform.pathSeparator}$name');
+      await file.writeAsBytes(png, flush: true);
+      await addFileFromPath(file.path, fileName: name, mimeType: 'image/png', kind: ClipKind.image);
+    } finally {
+      unawaited(temp.delete(recursive: true).then((_) {}, onError: (Object _) {}));
+    }
+    return 'Bild aus der Zwischenablage hinzugefügt';
+  }
+
   /// "Laden"-Knopf: fetch the file and put it on the clipboard right away.
   /// Returns whether it was copied (false where files cannot be copied).
   Future<bool> downloadAndCopy(ClipItem item) async {
@@ -831,22 +903,24 @@ class AppController extends ChangeNotifier {
     return true;
   }
 
-  // ---- Automatic copy of a single received file (0.13.1+).
+  // ---- Automatic clipboard (0.13.1+, first device only since 0.15).
   final Set<String> _autoCopied = {};
   String? _pendingAutoCopy;
   Timer? _autoCopyTimer;
 
-  /// A file from another device is now on this device. If it is the newest
-  /// entry and arrived alone (not several files at once), copy it to the
-  /// clipboard. Phones do it when HomeClip is in the foreground.
+  /// Something new from another device is on this device: a text or link,
+  /// or a picture/file whose content has arrived. If it is the newest entry,
+  /// came alone (not several files at once) and no other device took it into
+  /// its clipboard yet, this device does - like the automatic save, only
+  /// the first receiving device. Phones do it when HomeClip is in front.
   void _maybeAutoCopy(ClipItem item) {
     final current = settings;
-    if (current == null || !current.autoCopyFiles || item.isText) return;
-    if (!FileClipboardService.supported) return;
+    if (current == null || !current.autoCopyFiles || item.isDeleted) return;
+    if (!item.isText && !FileClipboardService.supported) return;
     if (item.originDeviceId == current.deviceId) return;
     final since = current.autoCopySince;
     if (since != null && item.createdAt.isBefore(since)) return;
-    if (_autoCopied.contains(item.id)) return;
+    if (item.copiedBy != null || _autoCopied.contains(item.id)) return;
     _pendingAutoCopy = item.id;
     // Short pause: entries of a multi-file send arrive within moments, and
     // the decision below must see all of them.
@@ -863,31 +937,53 @@ class AppController extends ChangeNotifier {
     if (id == null || _disposed) return;
     if (_inBackground && (Platform.isAndroid || Platform.isIOS)) return; // on resume
     _pendingAutoCopy = null;
-    final item = storage.byId(id);
+    final current = settings;
+    if (current == null) return;
+    var item = storage.byId(id);
     if (item == null || item.isDeleted || !item.hasLocalPayload) return;
-    if (_autoCopied.contains(id)) return;
+    if (item.copiedBy != null || _autoCopied.contains(id)) return;
+    final found = item;
     final visible = storage.visibleItems;
     // Something newer arrived meanwhile: that is what the user wants now.
-    if (visible.any((e) => e.id != id && e.createdAt.isAfter(item.createdAt))) return;
+    if (visible.any((e) => e.id != id && e.createdAt.isAfter(found.createdAt))) return;
     // Several files sent together (same device, within moments): no copy.
-    final siblings = visible.where((e) =>
-        e.id != id &&
-        !e.isText &&
-        e.originDeviceId == item.originDeviceId &&
-        e.createdAt.difference(item.createdAt).abs() <= _batchWindow);
-    if (siblings.isNotEmpty) return;
+    if (!found.isText) {
+      final siblings = visible.where((e) =>
+          e.id != id &&
+          !e.isText &&
+          e.originDeviceId == found.originDeviceId &&
+          e.createdAt.difference(found.createdAt).abs() <= _batchWindow);
+      if (siblings.isNotEmpty) return;
+    }
     _autoCopied.add(id);
+    // Pick up a claim of a device that was faster.
+    await p2p?.syncNow().timeout(const Duration(seconds: 5), onTimeout: () {});
+    item = storage.byId(id);
+    if (item == null || item.isDeleted || _disposed) return;
+    final claimedBy = item.copiedBy;
+    if (claimedBy != null && claimedBy != current.deviceId) return;
     try {
       await copyItem(item);
-      final what = item.kind == ClipKind.image
-          ? 'Bild'
-          : item.kind == ClipKind.video
-              ? 'Video'
-              : (item.fileName ?? 'Datei');
-      if (!_disposed) _notices.add('$what in die Zwischenablage kopiert');
     } catch (e) {
       debugPrint('HomeClip: auto copy failed: $e');
+      return;
     }
+    // Claim it, so the other devices leave their clipboard alone.
+    final latest = storage.byId(id) ?? item;
+    await storage.upsertLocal(latest.copyWith(
+      copiedBy: current.deviceId,
+      copiedByName: current.deviceName,
+      revisionHlc: clock!.tick().encode(),
+    ));
+    _contentChanged();
+    unawaited(p2p?.pushLocalChange() ?? Future<void>.value());
+    final what = switch (item.kind) {
+      ClipKind.text => linkOf(item) != null ? 'Link' : 'Text',
+      ClipKind.image => 'Bild',
+      ClipKind.video => 'Video',
+      ClipKind.file => item.fileName ?? 'Datei',
+    };
+    if (!_disposed) _notices.add('$what in die Zwischenablage kopiert');
   }
 
   Future<void> setAutoCopyFiles(bool value) async {
@@ -998,12 +1094,24 @@ class AppController extends ChangeNotifier {
     if (network == null) {
       throw StateError('Das HomeClip-Netzwerk ist noch nicht gestartet.');
     }
+    // Nobody connected (e.g. right after returning to the app): connect
+    // first instead of failing with "no other device".
+    if (network.peers.isEmpty) {
+      try {
+        await syncInteractive();
+      } catch (_) {}
+    }
     await network.download(item.id);
     _contentChanged();
   }
 
   Future<void> resumeNetworking() async {
     _inBackground = false;
+    if (_graceRunning) {
+      _graceToken++;
+      _graceRunning = false;
+      unawaited(FileClipboardService.endBackgroundTask());
+    }
     if (_pendingAutoCopy != null) unawaited(_runAutoCopy());
     unawaited(_shareInbox?.check());
     // A transient startup failure (port/network/privacy) must be recoverable
@@ -1025,7 +1133,41 @@ class AppController extends ChangeNotifier {
     // serving (the foreground service keeps the process alive) until they
     // arrived, at most 30 minutes.
     if (keepAlive.running && pendingDeliveries.isNotEmpty) return;
+    if (Platform.isIOS && ((p2p?.busy ?? false) || pendingDeliveries.isNotEmpty)) {
+      unawaited(_iosGrace());
+      return;
+    }
     _pauseMobile();
+  }
+
+  // ---- iOS (0.15+): finish sending after the app was left.
+  int _graceToken = 0;
+  bool _graceRunning = false;
+
+  /// iOS suspends HomeClip a few seconds after it is left, which used to
+  /// cut off a photo on its way to the PC. With a background task iOS gives
+  /// up to ~30 s: push now, wait until the transfer is done, then pause.
+  Future<void> _iosGrace() async {
+    final token = ++_graceToken;
+    _graceRunning = true;
+    await FileClipboardService.beginBackgroundTask();
+    try {
+      unawaited(p2p?.syncNow() ?? Future<void>.value());
+      final deadline = DateTime.now().add(const Duration(seconds: 25));
+      while (DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (token != _graceToken || !_inBackground) return; // back in front
+        if (!(p2p?.busy ?? false) && pendingDeliveries.isEmpty) break;
+        // Retry the push now and then (the PC may just have woken up).
+        if (!(p2p?.busy ?? false)) unawaited(p2p?.syncNow() ?? Future<void>.value());
+      }
+      if (token == _graceToken && _inBackground) _pauseMobile();
+    } finally {
+      if (token == _graceToken) {
+        _graceRunning = false;
+        await FileClipboardService.endBackgroundTask();
+      }
+    }
   }
 
   void _pauseMobile() {
@@ -1113,7 +1255,8 @@ class AppController extends ChangeNotifier {
       try {
         await ExportService(storage).autoSave(latest);
         await storage.markExported(item.id);
-        await storage.upsertLocal(latest.copyWith(
+        // Re-read: the clipboard claim may have been stored meanwhile.
+        await storage.upsertLocal((storage.byId(item.id) ?? latest).copyWith(
           savedBy: current.deviceId,
           savedByName: current.deviceName,
           revisionHlc: clock!.tick().encode(),
@@ -1129,12 +1272,19 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  /// Where a file was saved automatically, for the list ("gespeichert auf …").
+  /// Where a file was saved / which device took it into its clipboard
+  /// automatically, for the list ("gespeichert auf …", "kopiert hier").
   String? savedLabel(ClipItem item) {
-    final by = item.savedBy;
-    if (by == null) return null;
-    if (by == settings?.deviceId) return 'gespeichert hier';
-    return 'gespeichert auf ${item.savedByName ?? 'anderem Gerät'}';
+    final own = settings?.deviceId;
+    final parts = <String>[
+      if (item.savedBy != null)
+        item.savedBy == own ? 'gespeichert hier' : 'gespeichert auf ${item.savedByName ?? 'anderem Gerät'}',
+      if (item.copiedBy != null)
+        item.copiedBy == own
+            ? 'in der Zwischenablage hier'
+            : 'kopiert auf ${item.copiedByName ?? 'anderem Gerät'}',
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
   }
 
   Future<void> setAutoSavePhotos(bool value) async {

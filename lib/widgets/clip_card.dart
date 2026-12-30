@@ -48,7 +48,7 @@ class ClipCard extends StatefulWidget {
   State<ClipCard> createState() => _ClipCardState();
 }
 
-enum _ClipAction { open, copy, download, save, photos, share, pin, select, delete }
+enum _ClipAction { open, link, copy, download, save, photos, share, pin, select, delete }
 
 class _ClipCardState extends State<ClipCard> {
   bool _copied = false;
@@ -148,6 +148,14 @@ class _ClipCardState extends State<ClipCard> {
               ),
               const SizedBox(width: 4),
               if (!widget.selectionMode) ...[
+                // Links (0.15+): open in the browser, right next to "copy".
+                if (AppController.linkOf(item) != null)
+                  IconButton(
+                    tooltip: 'Im Browser öffnen',
+                    onPressed: () => _run(_ClipAction.link),
+                    constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 20),
+                  ),
                 _primaryButton(context, available),
                 PopupMenuButton<_ClipAction>(
                   tooltip: 'Weitere Aktionen',
@@ -222,6 +230,8 @@ class _ClipCardState extends State<ClipCard> {
         );
     final actions = _actions;
     return [
+      if (AppController.linkOf(item) != null)
+        entry(_ClipAction.link, Icons.open_in_new_rounded, 'Im Browser öffnen'),
       if (actions.canCopy) entry(_ClipAction.copy, Icons.copy_rounded, 'Kopieren'),
       if (!item.isText && !available)
         entry(_ClipAction.download, Icons.cloud_download_outlined,
@@ -259,6 +269,14 @@ class _ClipCardState extends State<ClipCard> {
     switch (action) {
       case _ClipAction.open:
         await _open();
+      case _ClipAction.link:
+        try {
+          await widget.controller.openLink(item);
+        } catch (e) {
+          if (mounted) {
+            ClipActions.notify(context, '$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), ''));
+          }
+        }
       case _ClipAction.copy:
         if (await actions.copy(context)) _flashCopied();
       case _ClipAction.download:
@@ -349,6 +367,17 @@ class _ClipCardState extends State<ClipCard> {
                   ),
                 ),
                 const SizedBox(height: 16),
+                if (AppController.linkOf(item) != null) ...[
+                  FilledButton.tonalIcon(
+                    onPressed: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(_run(_ClipAction.link));
+                    },
+                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                    label: const Text('Im Browser öffnen'),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 Row(
                   children: [
                     Expanded(

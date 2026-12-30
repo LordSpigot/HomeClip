@@ -19,6 +19,8 @@ class ClipItem {
     this.sha256,
     this.savedBy,
     this.savedByName,
+    this.copiedBy,
+    this.copiedByName,
     this.pinned = false,
   });
 
@@ -46,6 +48,12 @@ class ClipItem {
   final String? savedBy;
   final String? savedByName;
 
+  /// Device that put this entry into its clipboard automatically first
+  /// (0.15+). Synced like [savedBy]: only the first receiving device takes
+  /// it into its clipboard, the others leave theirs alone.
+  final String? copiedBy;
+  final String? copiedByName;
+
   /// Pinned entries stay on top and are never removed by automatic
   /// cleanup (0.12+, synced to all devices).
   final bool pinned;
@@ -66,6 +74,8 @@ class ClipItem {
     String? revisionHlc,
     String? savedBy,
     String? savedByName,
+    String? copiedBy,
+    String? copiedByName,
     bool? pinned,
   }) {
     return ClipItem(
@@ -85,6 +95,8 @@ class ClipItem {
       sha256: sha256,
       savedBy: savedBy ?? this.savedBy,
       savedByName: savedByName ?? this.savedByName,
+      copiedBy: copiedBy ?? this.copiedBy,
+      copiedByName: copiedByName ?? this.copiedByName,
       pinned: pinned ?? this.pinned,
     );
   }
@@ -109,6 +121,8 @@ class ClipItem {
         if (sha256 != null) 'sha256': sha256,
         if (savedBy != null) 'savedBy': savedBy,
         if (savedByName != null) 'savedByName': savedByName,
+        if (copiedBy != null) 'copiedBy': copiedBy,
+        if (copiedByName != null) 'copiedByName': copiedByName,
         if (pinned) 'pinned': true,
       };
 
@@ -144,6 +158,8 @@ class ClipItem {
       sha256: json['sha256'] as String?,
       savedBy: json['savedBy'] as String?,
       savedByName: json['savedByName'] as String?,
+      copiedBy: json['copiedBy'] as String?,
+      copiedByName: json['copiedByName'] as String?,
       pinned: json['pinned'] == true,
     );
   }

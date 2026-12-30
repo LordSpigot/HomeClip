@@ -22,6 +22,7 @@ class P2PService {
     required this.keys,
     this.batterySnapshot,
     this.onPeerBattery,
+    this.onPeersRemembered,
   }) : codec = SecureCodec.withKeys(keys);
 
   /// Argon2-derived keys of the network key (see [NetworkKeys]).
@@ -32,6 +33,11 @@ class P2PService {
 
   /// A peer reported its battery (for low-battery warnings).
   final void Function(PeerEndpoint peer, BatteryInfo info)? onPeerBattery;
+
+  /// Addresses of devices seen so far changed (0.15+), to be stored, so the
+  /// next start / return from the background reconnects directly instead of
+  /// waiting for Bonjour (which often takes long or misses an event).
+  final void Function(Map<String, String> peers)? onPeersRemembered;
 
   /// Last battery report per peer device id.
   final Map<String, BatteryInfo> peerBattery = {};
@@ -107,6 +113,8 @@ class P2PService {
   final Set<String> _uploading = {};
 
   final Set<String> _manualTargets = {};
+  // device id -> "host:port" of every device seen (0.15+).
+  final Map<String, String> _rememberedTargets = {};
   final Set<String> _connecting = {};
   final Map<String, int> _failedConnections = {};
   final Map<String, PeerEndpoint> _peers = {};
@@ -169,6 +177,26 @@ class P2PService {
   void seedManualTargets(Iterable<String> targets) {
     _manualTargets.addAll(targets.where((value) => value.trim().isNotEmpty));
   }
+
+  void seedRememberedPeers(Map<String, String> peers) {
+    _rememberedTargets.addAll(peers);
+  }
+
+  void _rememberPeer(String deviceId, String host, int port) {
+    if (!_isPrivateIPv4(host)) return;
+    final target = '$host:$port';
+    if (_rememberedTargets[deviceId] == target) return;
+    _rememberedTargets[deviceId] = target;
+    // Keep the list short: a home network has a handful of devices.
+    while (_rememberedTargets.length > 12) {
+      _rememberedTargets.remove(_rememberedTargets.keys.first);
+    }
+    onPeersRemembered?.call(Map.of(_rememberedTargets));
+  }
+
+  /// Transfers or a sync are running (iOS keeps the app alive a little
+  /// longer after it was left while this is true).
+  bool get busy => _syncing || _uploading.isNotEmpty || _downloading.isNotEmpty;
 
   Future<void> start() {
     if (_started) return Future<void>.value();
@@ -572,6 +600,10 @@ class P2PService {
     _paused = false;
     if (_maintenanceTimer == null) _startMaintenance();
     await _ensureServer();
+    // 0.15+: reconnect to known devices right away and sync, before the
+    // (slower) Bonjour restart below.
+    await _refreshManualTargets();
+    unawaited(syncNow());
     if (wasPaused) {
       // A suspended app may miss Bonjour events or a Wi-Fi change.
       final changed = await _loadLocalAddresses();
@@ -685,6 +717,7 @@ class P2PService {
       );
       _noteBattery(remoteId, reply['battery']);
       _failedConnections.remove(remoteId);
+      _rememberPeer(remoteId, host, remotePort);
       handshakeSucceeded++;
       if (remember && _isPrivateIPv4(host)) _manualTargets.add('$host:$port');
       _updateStatus();
@@ -710,7 +743,12 @@ class P2PService {
   }
 
   Future<void> _refreshManualTargets() async {
-    final targets = _manualTargets.toList(growable: false);
+    final targets = <String>{
+      ..._manualTargets,
+      // Devices seen before that are not connected right now.
+      for (final entry in _rememberedTargets.entries)
+        if (!_peers.containsKey(entry.key)) entry.value,
+    }.toList(growable: false);
     await Future.wait(targets.map((target) async {
       if (_stopping || _paused) return;
       final pieces = target.split(':');
@@ -764,6 +802,55 @@ class P2PService {
           : 'LAN aktiv · DNS-SD aktiv · warte auf HomeClip-Geräte';
     } else {
       status = 'Masterlos verbunden mit ${_peers.length} Gerät(en)';
+    }
+  }
+
+  /// The sync button (0.15+): one tap is enough. Reconnects first (stored
+  /// addresses, then Bonjour, then a Bonjour restart), waits for a sync
+  /// that is already running and then syncs everything once more.
+  Future<String> syncInteractive() async {
+    if (!_started || _stopping) {
+      throw StateError('HomeClip-Netzwerk ist nicht gestartet.');
+    }
+    _paused = false;
+    if (_maintenanceTimer == null) _startMaintenance();
+    await _ensureServer();
+    await _refreshManualTargets();
+    if (_peers.isEmpty) {
+      await _ensureNsdStarted();
+      final discovery = _discovery;
+      if (discovery != null) {
+        await Future.wait(discovery.services.toList().map(_handleFoundService));
+      }
+    }
+    if (_peers.isEmpty) {
+      await _recycleNsd();
+      for (var i = 0; i < 10 && _peers.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final discovery = _discovery;
+        if (discovery != null) {
+          await Future.wait(discovery.services.toList().map(_handleFoundService));
+        }
+      }
+    }
+    if (_peers.isEmpty) {
+      _updateStatus();
+      onChanged();
+      return 'Kein anderes HomeClip-Gerät erreichbar. Ist HomeClip dort offen '
+          'und im selben WLAN?';
+    }
+    await _waitForSync();
+    await syncNow();
+    await _waitForSync();
+    final count = _peers.length;
+    return count == 1
+        ? 'Synchronisiert mit ${_peers.values.first.name}'
+        : 'Synchronisiert mit $count Geräten';
+  }
+
+  Future<void> _waitForSync() async {
+    for (var i = 0; i < 60 && _syncing; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
     }
   }
 
@@ -1182,6 +1269,7 @@ class P2PService {
     );
     _failedConnections.remove(remoteId);
     _noteBattery(remoteId, request['battery']);
+    _rememberPeer(remoteId, remoteHost, remotePort);
     _updateStatus();
     onChanged();
   }

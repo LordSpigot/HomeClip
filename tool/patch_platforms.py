@@ -35,6 +35,7 @@ IOS_MIN = '16.0'
 WINDOWS_CLIPBOARD_HELPERS = r"""
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <cstdint>
@@ -123,6 +124,82 @@ std::string HomeClipCopyToClipboard(HWND owner, const flutter::EncodableMap& arg
   return ok ? std::string() : std::string("Die Zwischenablage konnte nicht gesetzt werden");
 }
 
+std::string HomeClipUtf8(const wchar_t* wide, size_t length) {
+  if (length == 0) return std::string();
+  const int size = ::WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(length),
+                                         nullptr, 0, nullptr, nullptr);
+  std::string utf8(static_cast<size_t>(size), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(length), utf8.data(), size,
+                        nullptr, nullptr);
+  return utf8;
+}
+
+std::vector<uint8_t> HomeClipClipboardBytes(UINT format) {
+  std::vector<uint8_t> bytes;
+  HANDLE handle = ::GetClipboardData(format);
+  if (handle == nullptr) return bytes;
+  const SIZE_T size = ::GlobalSize(handle);
+  const void* data = ::GlobalLock(handle);
+  if (data != nullptr && size > 0) {
+    const auto* begin = static_cast<const uint8_t*>(data);
+    bytes.assign(begin, begin + size);
+  }
+  ::GlobalUnlock(handle);
+  return bytes;
+}
+
+// 0.15+: what is in the clipboard besides text - copied files (Explorer)
+// or a picture ("PNG" from browsers/Snipping Tool, otherwise CF_DIB).
+flutter::EncodableMap HomeClipReadClipboard(HWND owner) {
+  flutter::EncodableMap out;
+  bool opened = false;
+  for (int attempt = 0; attempt < 20 && !opened; ++attempt) {
+    opened = ::OpenClipboard(owner) != FALSE;
+    if (!opened) ::Sleep(25);
+  }
+  if (!opened) return out;
+  out[flutter::EncodableValue("text")] =
+      flutter::EncodableValue(::IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE);
+  const UINT rtf = ::RegisterClipboardFormatW(L"Rich Text Format");
+  const UINT csv = ::RegisterClipboardFormatW(L"Csv");
+  out[flutter::EncodableValue("office")] = flutter::EncodableValue(
+      ::IsClipboardFormatAvailable(rtf) != FALSE || ::IsClipboardFormatAvailable(csv) != FALSE);
+  if (::IsClipboardFormatAvailable(CF_HDROP)) {
+    flutter::EncodableList files;
+    HANDLE handle = ::GetClipboardData(CF_HDROP);
+    HDROP drop = static_cast<HDROP>(handle);
+    if (drop != nullptr) {
+      const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      for (UINT i = 0; i < count; ++i) {
+        const UINT length = ::DragQueryFileW(drop, i, nullptr, 0);
+        std::wstring name(static_cast<size_t>(length) + 1, L'\0');
+        ::DragQueryFileW(drop, i, name.data(), length + 1);
+        files.push_back(flutter::EncodableValue(HomeClipUtf8(name.c_str(), length)));
+      }
+    }
+    out[flutter::EncodableValue("files")] = flutter::EncodableValue(files);
+  } else {
+    const UINT png = ::RegisterClipboardFormatW(L"PNG");
+    if (::IsClipboardFormatAvailable(png)) {
+      out[flutter::EncodableValue("png")] =
+          flutter::EncodableValue(HomeClipClipboardBytes(png));
+    } else if (::IsClipboardFormatAvailable(CF_DIB)) {
+      out[flutter::EncodableValue("dib")] =
+          flutter::EncodableValue(HomeClipClipboardBytes(CF_DIB));
+    }
+  }
+  ::CloseClipboard();
+  return out;
+}
+
+bool HomeClipOpenUrl(const std::string& url) {
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return false;
+  const std::wstring wide = HomeClipWide(url);
+  const auto result = reinterpret_cast<INT_PTR>(
+      ::ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  return result > 32;
+}
+
 }  // namespace
 """
 
@@ -134,11 +211,51 @@ final class HomeClipClipboard: NSObject, FlutterPlugin {
     registrar.addMethodCallDelegate(HomeClipClipboard(), channel: channel)
   }
 
+  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+  private func endBackgroundTask() {
+    if backgroundTask != .invalid {
+      UIApplication.shared.endBackgroundTask(backgroundTask)
+      backgroundTask = .invalid
+    }
+  }
+
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard call.method == "copyFile",
-          let args = call.arguments as? [String: Any],
-          let path = args["path"] as? String else {
+    switch call.method {
+    case "openUrl":
+      // 0.15+: links open in Safari / the default browser.
+      guard let args = call.arguments as? [String: Any],
+            let text = args["url"] as? String,
+            let url = URL(string: text),
+            url.scheme == "http" || url.scheme == "https" else {
+        result(false)
+        return
+      }
+      UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
+      return
+    case "beginBackgroundTask":
+      // 0.15+: a few more seconds after leaving the app, so a photo that was
+      // just added still reaches the other devices.
+      if backgroundTask == .invalid {
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "HomeClip-Sync") { [weak self] in
+          self?.endBackgroundTask()
+        }
+      }
+      result(true)
+      return
+    case "endBackgroundTask":
+      endBackgroundTask()
+      result(true)
+      return
+    case "copyFile":
+      break
+    default:
       result(FlutterMethodNotImplemented)
+      return
+    }
+    guard let args = call.arguments as? [String: Any],
+          let path = args["path"] as? String else {
+      result(FlutterError(code: "clipboard", message: "Kein Pfad", details: nil))
       return
     }
     let name = args["name"] as? String
@@ -350,6 +467,21 @@ class MainActivity : FlutterActivity() {{
         // URI of a copy in cache/clipboard, served by HomeClip's FileProvider).
         MethodChannel(messenger, "homeclip/clipboard")
             .setMethodCallHandler {{ call, result ->
+                if (call.method == "openUrl") {{
+                    // 0.15+: links open in the browser.
+                    val url = call.argument<String>("url")
+                    if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {{
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }}
+                    try {{
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success(true)
+                    }} catch (e: Exception) {{
+                        result.success(false)
+                    }}
+                    return@setMethodCallHandler
+                }}
                 if (call.method != "copyFile") {{
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -951,6 +1083,16 @@ if runner.exists():
         '      [this](const flutter::MethodCall<flutter::EncodableValue>& call,\n'
         '             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {\n'
         '        const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());\n'
+        '        if (call.method_name() == "readClipboard") {\n'
+        '          result->Success(flutter::EncodableValue(HomeClipReadClipboard(GetHandle())));\n'
+        '          return;\n'
+        '        }\n'
+        '        if (call.method_name() == "openUrl" && args != nullptr) {\n'
+        '          const auto* url_value = HomeClipArg(*args, "url");\n'
+        '          const auto* url = url_value ? std::get_if<std::string>(url_value) : nullptr;\n'
+        '          result->Success(flutter::EncodableValue(url != nullptr && HomeClipOpenUrl(*url)));\n'
+        '          return;\n'
+        '        }\n'
         '        if (call.method_name() != "copyFile" || args == nullptr) {\n'
         '          result->NotImplemented();\n'
         '          return;\n'

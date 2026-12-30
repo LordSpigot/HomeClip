@@ -5,9 +5,33 @@
   </picture>
 </p>
 
-# HomeClip v0.14.0 — GitHub Build (ohne lokale Flutter-Installation)
+# HomeClip v0.15.0 — GitHub Build (ohne lokale Flutter-Installation)
 
 HomeClip ist eine manuell befüllte, verschlüsselte, masterlose Heimnetz-Ablage für Android, iOS und Windows 11. Die P2P-Synchronisierung bleibt aus v0.4 erhalten.
+
+## Neu in 0.15.0 – Einfügen, Links, zuverlässiger Sync
+
+- **Windows – Bild einfügen ohne Nachfrage:** Liegt ein Bild (Screenshot, „Bild kopieren“
+  im Browser) oder im Explorer kopierte Dateien in der Zwischenablage, fügt „Hinzufügen“
+  bzw. Strg+V sie sofort hinzu. Nur bei reinem Text kommt wie bisher die Frage mit
+  „Anderen Inhalt auswählen“.
+- **Links:** Einträge, die nur aus einem Link bestehen, haben neben „Kopieren“ einen Knopf
+  „Im Browser öffnen“ (auch im Menü und in der Textansicht).
+- **Zwischenablage nur auf dem ersten Gerät:** Text, Link, Bild oder eine einzelne Datei
+  von einem anderen Gerät landet automatisch in der Zwischenablage – aber nur auf dem
+  ersten Gerät, das es bekommt (wie beim automatischen Speichern). Die anderen Geräte
+  lassen ihre Zwischenablage in Ruhe. In der Liste steht „in der Zwischenablage hier“
+  bzw. „kopiert auf …“.
+- **Sync mit einem Tipp:** Der Sync-Knopf (und Herunterziehen, F5) verbindet sich zuerst neu
+  – über die zuletzt bekannten Adressen der Geräte, dann Bonjour – und synchronisiert dann.
+  Ist kein Gerät erreichbar, sagt HomeClip das. „Laden“ verbindet sich ebenfalls zuerst.
+- **Schneller wieder verbunden:** HomeClip merkt sich die Adressen der anderen Geräte und
+  verbindet sich beim Start und beim Zurückkehren in die App sofort direkt.
+- **iPhone:** Nach dem Verlassen der App sendet HomeClip noch bis zu ~25 Sekunden weiter
+  (iOS-Hintergrundzeit), damit ein gerade hinzugefügtes Foto sicher am PC ankommt.
+  Dauerhaft im Hintergrund synchronisieren erlaubt iOS nicht – dafür ist der Windows-PC im
+  Infobereich da: Er hält die Dateien und gibt sie an das Handy weiter, sobald HomeClip dort
+  geöffnet wird.
 
 ## Neu in 0.14.0 – Bilder und Dateien kopieren
 

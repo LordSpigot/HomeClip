@@ -224,6 +224,30 @@ class SettingsService {
     }
   }
 
+  static const _knownPeersKey = 'known_peers';
+
+  /// device id -> "host:port" of devices seen before (0.15+).
+  Future<Map<String, String>> loadKnownPeers() async {
+    try {
+      final raw = await _prefs.getString(_knownPeersKey);
+      if (raw == null || raw.isEmpty) return {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final entry in decoded.entries)
+          if (entry.key is String && entry.value is String) entry.key as String: entry.value as String,
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveKnownPeers(Map<String, String> peers) async {
+    try {
+      await _prefs.setString(_knownPeersKey, jsonEncode(peers));
+    } catch (_) {}
+  }
+
   String generateNetworkKey() {
     final random = Random.secure();
     final bytes = List<int>.generate(24, (_) => random.nextInt(256));

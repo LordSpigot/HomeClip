@@ -234,11 +234,12 @@ class SettingsScreen extends StatelessWidget {
                           contentPadding: EdgeInsets.zero,
                           value: settings.autoCopyFiles,
                           onChanged: controller.setAutoCopyFiles,
-                          title: const Text('Empfangene Datei in die Zwischenablage'),
+                          title: const Text('Empfangenes in die Zwischenablage'),
                           subtitle: const Text(
-                            'Kommt ein einzelnes Bild bzw. eine einzelne Datei von einem anderen '
-                            'Gerät an, wird sie nach dem Laden gleich kopiert – einfach einfügen. '
-                            'Bei mehreren Dateien auf einmal nicht.',
+                            'Text, Link, Bild oder eine einzelne Datei von einem anderen Gerät '
+                            'landet gleich in der Zwischenablage – einfach einfügen. Nur das '
+                            'erste Gerät, das es bekommt, übernimmt es; bei mehreren Dateien '
+                            'auf einmal nicht.',
                           ),
                         ),
                       ],

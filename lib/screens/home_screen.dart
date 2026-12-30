@@ -196,7 +196,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return KeyEventResult.handled;
     }
     if ((mod && key == LogicalKeyboardKey.keyR) || key == LogicalKeyboardKey.f5) {
-      controller.syncNow();
+      unawaited(_syncTapped());
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape && _selecting) {
@@ -248,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
           backgroundColor: Colors.transparent,
           body: RefreshIndicator(
             edgeOffset: topInset + 64,
-            onRefresh: controller.syncNow,
+            onRefresh: _syncTapped,
             child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
@@ -379,7 +379,7 @@ class _HomeScreenState extends State<HomeScreen> {
               SyncActionButton(
                 syncing: controller.syncing,
                 tooltip: _isDesktop ? 'Synchronisieren (F5)' : 'Synchronisieren',
-                onPressed: controller.syncNow,
+                onPressed: () => unawaited(_syncTapped()),
               ),
               IconButton(
                 tooltip: 'Einstellungen',
@@ -742,12 +742,37 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // ------------------------------------------------------------- adding ----
 
+  /// Sync button, pull-to-refresh, F5 (0.15+): reconnects first, so one tap
+  /// is enough; says so when no other device can be reached.
+  Future<void> _syncTapped() async {
+    try {
+      final message = await controller.syncInteractive();
+      if (mounted && message.startsWith('Kein')) ClipActions.notify(context, message);
+    } catch (e) {
+      if (mounted) ClipActions.notify(context, '$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), ''));
+    }
+  }
+
   Future<void> _startAdd() async {
     // A slow native clipboard provider must never block the first frame of the
     // Add menu on Android. Opening a menu is also a clearer explicit action.
     if (_addFlowOpen) return;
     _addFlowOpen = true;
     try {
+      // Windows (0.15+): a picture or copied files are added right away;
+      // only plain text still asks first.
+      final added = await controller.addFromSystemClipboard().then<String?>(
+        (value) => value,
+        onError: (Object e) {
+          if (mounted) ClipActions.notify(context, '$e'.replaceFirst(RegExp(r'^(Bad state|Exception): '), ''));
+          return 'error';
+        },
+      );
+      if (!mounted) return;
+      if (added != null) {
+        if (added != 'error') ClipActions.notify(context, added);
+        return;
+      }
       if (Theme.of(context).platform == TargetPlatform.android) {
         await _showChoices();
       } else {
